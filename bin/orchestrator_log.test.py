@@ -244,6 +244,37 @@ def test_a_signal_that_cannot_be_written_never_reaches_its_caller():
                 os.environ["AGENT_ORCHESTRATOR_LOG"] = old
 
 
+def test_a_minute_is_missed_when_work_that_fits_stood_beside_room_or_nobody_looked():
+    """Simon, 31 Dec 2026: the strongest first, each filled, and nobody can see whether it is so. `strong` and `next` are the first two."""
+    until, reads = 6000.0, lambda *rows: [(until - 60 * back, state, ids) for back, state, ids in rows]  # noqa: E731
+    machines = {"strong": reads((10.5, "room", ["a", "b"]), (8.5, "room", ["b"]), (6.5, "full", []), (4.5, "full", []), (2.5, "full", [])),
+                "next": reads((10.5, "full", []), (8.5, "full", []), (6.5, "full", []), (4.5, "room", ["c"]), (2.5, "room", [])),
+                "small": reads((10.5, "full", []), (8.5, "full", []), (6.5, "room", ["b"]), (4.5, "asleep", []), (2.5, "full", []))}
+    line = {"strong": [["unit-test", until - 60 * 4.2, until - 60 * 2.8], ["simulator", until - 600, until]], "next": [], "small": None}
+    each = olog.room_minutes(machines, line, ["strong", "next", "small"], until, 10)
+    check([m["row"] for m in each] == [["b"], ["b"]] + [[]] * 8, f"one reading alone proves no wait, and the third machine is no miss {each}")
+    check([m["step"] for m in each] == [[]] * 6 + [[["strong", "unit-test", "next"]]] * 2 + [[]] * 2, f"a step beside room {each}")
+    check([m["unread"] for m in each] == [[]] * 10, f"every reading is younger than three minutes {each}")
+    check([olog.missed(m) for m in each] == [True, True, False, False, False, False, True, True, False, False], f"{each}")
+    late = olog.room_minutes({"strong": machines["strong"][:1], "next": machines["next"]}, {}, ["strong", "next"], until, 10)
+    check([m["unread"] for m in late] == [[]] * 3 + [["strong"]] * 7 and olog.missed(late[-1]), f"no reading is a miss, never a good minute {late}")
+    own = olog.room_minutes(machines, dict(line, next=[["build", 0, until]]), ["strong", "next", "small"], until, 10)
+    check(not any(m["step"] for m in own if m["state"]["next"] == "room" and m["state"]["small"] != "room"), f"a machine with a line of its own has no room for another's {own}")
+
+
+def test_the_newest_rows_are_read_from_the_end_of_the_log():
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "log.jsonl")
+        with open(path, "w") as fh:
+            for hour in range(24):
+                fh.write(json.dumps({"t": "placement", "at": "2026-12-31T%02d:00:00Z" % hour, "text": "x" * (2 << 20)}) + "\n")
+        got = olog._newest(path, "2026-12-31T05:30:00Z", ("placement",))
+        check([r["at"][11:13] for r in got] == ["%02d" % h for h in range(6, 24)], f"{[r['at'] for r in got]}")
+        check(len(olog._newest(path, "2026-12-30", ("placement",))) == 24, "all of it when the time lies before its first row")
+
+
+test_a_minute_is_missed_when_work_that_fits_stood_beside_room_or_nobody_looked()
+test_the_newest_rows_are_read_from_the_end_of_the_log()
 test_a_signal_that_cannot_be_written_never_reaches_its_caller()
 test_a_permission_dialog_leaves_one_row_without_the_command()
 test_an_append_never_runs_into_a_half_written_line()

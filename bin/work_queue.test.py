@@ -1372,6 +1372,44 @@ class ProactiveReconciliation(unittest.TestCase):
                                                            drain_capacity=True, json=True))
         return result, started
 
+    def test_a_job_that_rested_for_room_goes_on_before_any_new_one(self):
+        """31 Dec 2026: four unfinished jobs rested by a message alone, and nothing woke them when their machine stood 82 % idle."""
+        import lost_machine
+        def rests(**more):
+            return dict(row('half done', state='paused'), worker='box/t4', machine='box', agent='codex', cwd=self.row['cwd'], rested=1, **more)
+        new = dict(row('new work'), agent='codex', cwd=self.row['cwd'], platform='any')
+        chat = dict(address='box/t4', name='half-done', agent='codex', status='idle', labels={})
+        def go(event, rows, told=True, terms=(chat,)):
+            wq.write(rows)
+            with patch.object(lost_machine, 'tell', return_value=told) as tell:
+                result, started = self.start_by_itself(event, terms=terms)
+            return [c.args[0] for c in tell.call_args_list], started, {r['label']: r['state'] for r in wq.alloc.read_parked()}, result
+        said, started, states, result = go('room', [new, rests()])
+        self.assertEqual((said, started, states), (['box/t4'], [], {'half done': 'running', 'new work': 'queued'}), result)
+        for rested, wants in ((1, None), (None, 'half done')):   # a report leaves the one the pass wakes, so nobody wakes it twice
+            kept = dict(rests(), rested=rested)
+            taken = wq.take_next([kept], {}, 'box', ts=100, machines=MACHINES, loads={'box': dict(LOAD), 'mac': dict(LOAD)}, hold=False, reserve=False, to_pass=lambda r: True)[0]
+            self.assertEqual(((taken or {}).get('label'), kept['state']), (wants, 'running' if wants else 'paused'), rested)
+        said, started, states, result = go('deaf', [rests()], told=False)
+        self.assertEqual((said, started, states), (['box/t4'], [], {'half done': 'paused'}), result)
+        for why, rows, terms in (('a rest for another reason', [{k: v for k, v in rests().items() if k != 'rested'}], [chat]), ('it still saves its place', [rests()], [dict(chat, status='working')]),
+                                 ('a hold', [rests(discovery_hold='his word')], [chat])):
+            said, started, states, result = go(why, rows, terms=terms)
+            self.assertEqual((said, started, states), ([], [], {'half done': 'paused'}), (why, result))
+
+    def test_a_plan_used_too_fast_holds_normal_work_and_lets_high_work_start(self):
+        ts = 1_800_000_000
+        fast = {'box': dict(LOAD, accounts={'codex': {'primary': {'pct': 60, 'resets_at': ts + 5.5 * 86400, 'window_minutes': 10080}}})}
+        def picked(*others, **more):
+            return wq.select([dict(row('a job', at=ts), agent='codex', **more), *others], {'box': BOX}, fast, ts, provider_check=lambda agent: None)
+        chosen, _, said = picked(dict(row('another', 'low', at=ts), agent='codex'))
+        self.assertIsNone(chosen)
+        self.assertEqual(said, 'held: 2 wait for the plan (codex plan 60% used after 21% of its week); high priority, money or access, and what he ordered start', 'one line for all')
+        for more in (dict(priority='high'), dict(auto_launch=True), dict(past_queue='money-fault'), dict(merge_lane=True), dict(typed='work-ask-1')):
+            self.assertEqual((picked(**more)[0] or {}).get('label'), 'a job', more)
+        fast['box']['accounts'] = {}
+        self.assertEqual(picked()[0]['label'], 'a job', 'no reading holds nothing')
+
     def test_a_worker_the_clock_starts_reports_to_who_asked_for_its_row(self):
         """30 Dec 2026: a lead's row was started by the clock on a server; the Orchestrator stood as its parent and no line named the lead."""
         import boundaries
@@ -1718,19 +1756,30 @@ class ProactiveReconciliation(unittest.TestCase):
                 patch('worker_liveness.hc_json', return_value={'terminals': []}), patch.object(wq, 'terminal_labels', return_value={}), \
                 patch('obligations.collect', return_value=([], 0)), patch('obligations._ledger_text', return_value=''), patch.object(wq, 'read_folders'), \
                 patch.object(wq, 'hold_waiting', return_value={}), patch.object(wq, 'discover_event_work', side_effect=discover), \
-                patch.object(wq, 'open_prs', side_effect=slow), patch.object(wq, 'last_prs', return_value=[dict(number=1)]) as last:
+                patch.object(wq, 'open_prs', side_effect=slow), patch.object(wq, 'last_prs', side_effect=lambda root, age=None: None if age else [dict(number=1)]) as last:
             wq.prepare_reconcile(args)
             self.assertEqual((seen, args.check_snapshot), ([[dict(number=1)]], []), 'only a fresh read is evidence for the check')
             self.assertEqual(args.pass_facts['prs'].result(), [dict(number=2)])
             wq.prepare_reconcile(args)   # the next claim of the same drain has the new answer
-            self.assertEqual((seen[1], last.call_count), ([dict(number=2)], 1))
+            self.assertEqual((seen[1], last.call_count), ([dict(number=2)], 2))
+            args.pass_facts = {}
+            with patch.object(wq, 'last_prs', return_value=[dict(number=1)]), patch.object(wq, 'open_prs') as opened:   # an answer of the last two minutes
+                wq.prepare_reconcile(args)
+            self.assertEqual((seen[2], opened.call_count, args.check_snapshot), ([dict(number=1)], 0, [dict(number=2)]), 'a pass this soon reads none')
 
-    def test_the_last_pull_requests_count_for_three_minutes_and_only_when_the_read_was_good(self):
+    def test_the_last_pull_requests_count_for_five_minutes_and_only_when_the_read_was_good(self):
         with tempfile.TemporaryDirectory() as d, patch('monitoring_only.origin_slug', return_value='o/r'), patch.dict(os.environ):
             os.environ.pop('WORK_QUEUE_PRS', None)
-            for more, want in ((dict(ok=True, at=time.time() - 20), []), (dict(ok=True, at=time.time() - wq.PR_LAST_S - 1), None), (dict(ok=False, at=time.time()), None)):
+            for more, want in ((dict(ok=True, at=time.time() - 200), []), (dict(ok=True, at=time.time() - wq.PR_LAST_S - 1), None), (dict(ok=False, at=time.time()), None)):
                 with patch.object(wq, 'read_pr_cache', return_value=dict(prs=[], **more)):
                     self.assertEqual(wq.last_prs(d), want, more)
+
+    def test_a_pass_rests_only_on_a_good_answer_of_two_minutes(self):
+        with tempfile.TemporaryDirectory() as d, patch('monitoring_only.origin_slug', return_value='o/r'), patch.dict(os.environ):
+            os.environ.pop('WORK_QUEUE_PRS', None)
+            for ok, age, want in ((True, 20, []), (True, wq.PR_REST_S + 1, None), (False, 20, None)):
+                with patch.object(wq, 'read_pr_cache', return_value=dict(prs=[], ok=ok, at=time.time() - age)):
+                    self.assertEqual(wq.last_prs(d, wq.PR_REST_S), want, (ok, age))
 
     def test_a_cut_pass_says_where_it_stood(self):
         def cut(args):
@@ -4747,6 +4796,12 @@ class ValueAndCap(unittest.TestCase):
                            ([dict(address='t9', name='after-merge', state='ended')], None), ([dict(address='t9', name='pr-checks', labels=dict(area='pr-checks'))], None), ([], None)):
             self.assertEqual(wq.starts_nobody(check, lead), hold, lead)
         self.assertIsNone(wq.starts_nobody(dict(check, source='request'), [dict(address='t9', name='after-merge')]))
+
+    def test_a_merge_order_is_the_pull_requests_lead_s_while_one_lives(self):
+        order = dict(id='o', source='decision', merge_order=True, pr='41', state='open', owner='t1', item='merge #41', next='carry out #41')
+        for lead, hold in (([dict(address='t9', name='sub-orchestrator-pr-checks')], wq.ORDER_HOLD), ([dict(address='t9', name='after-merge')], None), ([], None)):
+            self.assertEqual(wq.starts_nobody(order, lead), hold, lead)
+        self.assertIsNone(wq.starts_nobody(dict(order, merge_order=False), [dict(address='t9', name='sub-orchestrator-pr-checks')]))
 
     def test_a_chat_s_last_commands_say_its_folder(self):
         home, stamp = self.state / 'home', lambda s: '2026-12-25T00:%02d:00.000Z' % s

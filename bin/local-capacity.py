@@ -3986,6 +3986,21 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
         let_go(metrics.get("token"))  # only after the cleanup: a lock freed earlier would let another reader take the lease
 
 
+def waited(root, minutes):
+    """finish_time.waited, and the steps that stand in the line now. It reads only."""
+    import finish_time
+    now, out = time.time(), []
+    for path in Path(root).glob(ROOM_PREFIX + "*"):
+        try:
+            row = json.loads(path.read_text())
+            os.kill(row["pid"], 0)
+        except (OSError, ValueError, KeyError):
+            continue
+        if not row["runs"] and not row.get("waits") and now - row["asked"] >= 5:
+            out.append([row["what"].split(" by ")[0], round(row["asked"]), round(now)])
+    return out + finish_time.waited(Path(root) / "telemetry.jsonl", now - 60 * minutes)
+
+
 def step_use(metrics):
     """{gib, cores, samples} a finished step took: the most its programs held together at a sample, or the biggest single one of a short step.
     A long one that no sample could read has no gib, so nobody learns from it (finish_time.need)."""
@@ -4077,6 +4092,7 @@ def main(argv=None):
     parser.add_argument("--root", help="capacity state directory (tests or deliberate override)")
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("status")
+    sub.add_parser("waited", help="the steps that stood in the line in the last --minutes, as JSON; read only").add_argument("--minutes", type=float, default=60)
     sub.add_parser("jobs", help="parallel jobs a build or test runner may use now, from smoothed CPU idle (1-4)")
     sub.add_parser("cpu", help="one read-only line: GO with CPU idle and load, or DEFER and exit 75 on his sleep order or short memory. Load defers nothing")
     background_parser = sub.add_parser("background-wait", help="background work (config landing suites) waits while his "
@@ -4240,6 +4256,8 @@ def main(argv=None):
             if not math.isfinite(args.max_min) or args.max_min < 0:
                 raise GateError("--max-min must be a finite number at or above 0")
             background_wait(args.what, args.max_min * 60)
+        elif args.action == "waited":
+            print(json.dumps(waited(root, args.minutes)))
         elif args.action == "jobs":
             dedicated, cores = dedicated_profile()[0], os.cpu_count() or 1
             print(host_platform.build_jobs(sample_host()[0], dedicated=dedicated, cores=cores if dedicated else None))

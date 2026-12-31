@@ -622,7 +622,8 @@ def value_of(job, known, order, ts, aged=True, values=None, places=None):
             why += [words] if words else []
     if level == 'low':
         points, why = 0, why + ['low priority']
-    begun = pr or job.get('lost') or job.get('state') == 'paused' and job.get('worker')
+    rests = job.get('rested') and not job.get('discovery_hold')   # unfinished, and only room was missing (session_park.py rest)
+    begun = pr or job.get('lost') or rests or job.get('state') == 'paused' and job.get('worker')
     left = 1 if pr and nearly_merged(pr) else 2 if pr and not pr.get('isDraft') else 3 if begun else 4   # started work before new
     why.append('nearly merged' if left == 1 else 'open' if left == 2 else 'draft' if pr else 'no open PR')
     if waited >= 24 and job.get('at'):
@@ -633,6 +634,8 @@ def value_of(job, known, order, ts, aged=True, values=None, places=None):
     place = place_of(job, number, repo_at(job.get('cwd') or job.get('project_root'), known), listed_places() if places is None else places)
     if level == 'live':
         lane, why = 0, [str(job.get('past_queue') or 'live')] + why
+    elif rests:
+        lane, spot, why = 1, 0, ['unfinished work that rested for lack of room'] + why
     elif place:
         lane, spot, why = 1, place, ['number %d of all open work' % place] + why
     elif number in order.get('prs', ()) and repo_at(
@@ -1408,7 +1411,7 @@ def waits_for(machines, loads, ts):
 def select(rows, machines, loads, ts, record=False, require_headroom=False, *, holds=None, provider_check=None):
     """The first row by value that can start now. `provider_check`: a pass that asks for several rows gives its one answer per provider."""
     import worker_launch
-    reasons, held, first = [], [], None
+    reasons, held, first, slow = [], [], None, []
     provider_check = provider_check or lru_cache(maxsize=None)(provider_hold)   # about a second each, the same for every row
     known = known_prs()
     ordered = by_value([r for r in rows if r.get('state', 'queued') in alloc.FILLABLE], ts, known)
@@ -1434,19 +1437,23 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
                 reasons.append(f'{r["label"]}: paused worker location unknown')
                 continue
             task['machine'] = name
-        if require_headroom or task.get('event_headroom'):
-            excluded = {}
+        fast = set()
+        def not_now(kind):   # what keeps an automatic start away: a full machine, or a plan used too fast
+            out = {}
             for name, machine in machines.items():
                 if loads.get(name) and machine.get('audit'):
-                    busy = alloc.start_refusal(machine, loads[name])
+                    busy = (require_headroom or task.get('event_headroom')) and alloc.start_refusal(machine, loads[name])
+                    if not busy and not goes_first(r) and (busy := alloc.plan_ahead(loads[name], kind, ts)):
+                        fast.add(busy)
                     if busy:
-                        excluded[name] = busy
-            task['_not_now'] = excluded
+                        out[name] = busy
+            return out
+        task['_not_now'] = not_now(task.get('agent'))
         result = alloc.queued_placement(task, list(machines.values()), loads, alloc._held(ts) if holds is None else holds)
         if not result['placements']:
             # No room for this provider anywhere: the next one in the worker order may have both room and quota.
             for other in usable[1:]:
-                retry = alloc.queued_placement(dict(task, agent=other), list(machines.values()), loads,
+                retry = alloc.queued_placement(dict(task, agent=other, _not_now=not_now(other)), list(machines.values()), loads,
                                                alloc._held(ts) if holds is None else holds)
                 if retry['placements']:
                     result, agent = retry, other
@@ -1454,12 +1461,17 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
         if result['placements']:
             log_held(held)
             return r, dict(result, agent=agent, platform=task['platform']), ''
+        if fast:   # one line for all of them, below
+            slow.append(fast)
+            continue
         why = dict(result['refused'], **result['busy'])
         if record and refusal_changed(r['label'], why):
             logged = alloc.log_queued_placement(task, result, list(machines.values()), loads, first=first)
             first = logged if 'load_before' in logged else first
         reasons.append(f'{r["label"]}: ' + ', '.join(f'{m} {reason}' for m, reason in why.items()))
     log_held(held)
+    if slow:
+        reasons.insert(0, '%d wait for the plan (%s); high priority, money or access, and what he ordered start' % (len(slow), ', '.join(sorted(set().union(*slow)))))
     return None, None, ('held: ' + '; '.join(reasons)) if pending else 'idle: queue is empty'
 
 
@@ -1537,7 +1549,7 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
     worker_host = alloc.machine_alias({'machines': list(machines.values())}, worker_machine) if worker else None
     if not bound and own and own == row.get('owner') and worker_host == machine:
         bound = worker
-    if to_pass and not bound and to_pass(row):
+    if to_pass and (not bound or row.get('rested')) and to_pass(row):   # a chat that rested for room is woken by the pass (wake), once
         if (owner := agent_roles.terminal_of(row.get('owner'))) and agent_roles.role_of(owner) not in SEATS:
             row.pop('owner')   # its worker's machine has no room for it, so it is a new start
         return None, 'next: "%s" (%s) stays queued; the queue\'s own pass is asked for and starts what fits' % (row['label'], row['priority']), rows, workers
@@ -1616,7 +1628,7 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
     if defer:
         if worker_alive:
             workers.setdefault(worker, {'machine': machine, 'idle_since': ts})
-        if watched and not any(r.get('state') == 'paused' or worker_alive and worker and r.get('owner') == worker for r in rows
+        if watched and not any(r.get('state') == 'paused' and not r.get('rested') or worker_alive and worker and r.get('owner') == worker for r in rows
                                if r.get('state', 'queued') in alloc.FILLABLE):
             return lines, rows, workers
         command = 'python3 ~/.agents/bin/work_queue.py next --machine ' + shlex.quote(machine)
@@ -1639,10 +1651,12 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
 PROMPT_BUDGET_S = 5.0
 LOCK_TELL_S = 3
 LOCK_WAIT_S = 45        # longest a typed queue command waits for the lock before it says so (exit 75, retry)
+PR_REST_S = 120         # a pass this soon after the last good answer reads none: a read costs 6 s of its 15 to 20 s of processor
 PR_READ_S = 15          # the deferred reconcile's PR read: one read takes 4-6 s and that job owns 55 s
-PR_LAST_S = 180         # a pass picks by the last answer this young and reads the next one meanwhile: the read took 12 of its 26 s (31 Dec 2026)
 PR_UNREAD = 'fresh project PR read unavailable'
 PR_CACHE_TTL_S = 300    # one gh read per repo per 5 minutes, success or failure, across every hook and check
+PR_LAST_S = PR_CACHE_TTL_S  # a pass picks by the last answer this young and reads the next one meanwhile: the read took 12 of its 26 s, and
+#                             with 180 s every second pass waited again, as they come three minutes apart (31 Dec 2026)
 
 
 def log_line(text):
@@ -1754,12 +1768,12 @@ def open_prs(root, timeout=20, fresh=False):
     return held['prs'] if held['ok'] else (None if fresh else [])
 
 
-def last_prs(root):
-    """The last good read of the open pull requests, or None when it is older than PR_LAST_S or failed. For a choice whose start reads its own
+def last_prs(root, age=None):
+    """The last good read of the open pull requests, or None when it is older than `age` (PR_LAST_S) or failed. For a choice whose start reads its own
     pull request again."""
     import monitoring_only
     held = {} if os.environ.get('WORK_QUEUE_PRS') is not None else read_pr_cache(root, monitoring_only.origin_slug(root))
-    return held['prs'] if held.get('ok') and 0 <= time.time() - held.get('at', 0) < PR_LAST_S else None
+    return held['prs'] if held.get('ok') and 0 <= time.time() - held.get('at', 0) < (age or PR_LAST_S) else None
 
 
 def prs_unread(root):
@@ -2233,6 +2247,7 @@ TYPED_HOLD = 'his typed words without a next step: the chat he typed them in has
 SAID_HOLD = 'a promise from an agent\'s own reply: that agent keeps it, or its lead once it is gone'
 READER_HOLD = 'a reply watch needs a reader, not a worker'
 AFTER_MERGE_HOLD = "a step after a merge: the after-merge Sub-orchestrator holds it, and it may need him or a message in his name"
+ORDER_HOLD = "his merge order: the lead of the pull requests carries it out, with whoever built it"
 CONFIG_HOLD = "work on this agent config: it is on the config Sub-orchestrator's list, no product worker starts on it"
 CUT_HOLD = 'its text is cut off: a worker would guess the rest; the Orchestrator reads the whole report'
 NAMELESS_HOLD = 'its text names no pull request, ticket, file or alert: the Orchestrator writes the next step first'
@@ -2257,18 +2272,23 @@ def unclear(o):
     return None if o.get('pr') or o.get('url') or NAMED.search(text + ' ' + step) else NAMELESS_HOLD
 
 
-def after_merge_lead(terms):
-    """True while a live lead has the checks after a merge. `hc ls` leaves the labels out, so its name counts too."""
-    import obligations
-    area = obligations.AFTER_MERGE_AREA
+def area_lead(terms, area):
+    """True while a live lead has this area. `hc ls` leaves the labels out, so its name counts too."""
     return any(t.get('state', 'live') in ('live', None) and (
         t.get('name') in (area, 'sub-orchestrator-' + area) or isinstance(t.get('labels'), dict) and t['labels'].get('area') == area)
         for t in terms or ())
 
 
+def after_merge_lead(terms):
+    """True while a live lead has the checks after a merge."""
+    import obligations
+    return area_lead(terms, obligations.AFTER_MERGE_AREA)
+
+
 def starts_nobody(o, terms=None):
     """Why nobody starts on his bare words, a reply watch, or a worker's own report or question; None when a worker may. 24 Dec 2026, 10:03: a second worker was started on a
     question whose worker was live on the same ticket and had been answered minutes before."""
+    import agent_roles
     import agent_sends
     import obligations
     if obligations.only_typed(o):
@@ -2276,6 +2296,8 @@ def starts_nobody(o, terms=None):
     if o.get('source') == obligations.AFTER_MERGE or o.get('source') == 'product' and after_merge_lead(
             obligations.live_terminals() if terms is None else terms):   # production is read by that lead alone
         return AFTER_MERGE_HOLD
+    if o.get('merge_order') and area_lead(obligations.live_terminals() if terms is None else terms, agent_roles.load()[agent_roles.SUB]['standing_area']):
+        return ORDER_HOLD   # 31 Dec 2026: a second worker was started on a pull request its lead was already landing
     if o.get('source') == 'scheduled':
         return CHECK_HOLD
     if o.get('said'):
@@ -4101,6 +4123,12 @@ def asked_by_name(row):
     return bool(row.get('auto_launch'))
 
 
+def goes_first(row):
+    """What starts on a plan that is used too fast (alloc.plan_ahead): live and high work, a fault on money or access and whatever else was put past the
+    queue with its reason, and what he ordered: by name, with his merge word, or typed as an ask."""
+    return asked_by_name(row) or row.get('priority') in ('live', 'high') or any(row.get(k) for k in ('past_queue', 'merge_lane', 'typed'))
+
+
 def passes_pause(row):
     """What a pause lets start: a launch asked for by name, and a row of a pull request the pause excepts."""
     return asked_by_name(row) or row_pr(row) in excepted()
@@ -4521,8 +4549,9 @@ def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
             'PR #%s %s' % (number, states[number].lower()) if over and not by_hand else None) or (
             SMOKE_FAILED if item and item.get('smoke_failed') else None)
         running = row.get('state') == 'running'
+        rests = row.get('state') == 'paused' and row.get('rested') and row.get('worker') and row.get('brief')   # its chat ended while it rested for room: the task starts again from the note
         started = row.get('started_at') or row.get('at') or ts
-        gone = (running and ts - started >= HAND_CLAIM_S and not (
+        gone = ((running or rests) and ts - started >= HAND_CLAIM_S and not (
             row.get('worker') and re.search(r'\bresume %s\b' % re.escape(row['worker']), parked))
             and worker_gone(row, hc_state, machines) and not launching(row))
         fact = dict(at=alloc.now(), label=row['label'], decision_id=row.get('decision_id'),
@@ -4553,17 +4582,19 @@ def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
                 row.pop('discovery_hold', None)
         if not gone:
             row.pop('gone_since', None)
-        elif ts - row.setdefault('gone_since', ts) >= HAND_CLAIM_S:   # a done report can still be on its way
+        elif ts - row.setdefault('gone_since', ts) >= (60 if rests else HAND_CLAIM_S):   # a done report can still be on its way
             reason = 'no live worker' + (' (%s ended)' % row['worker'] if row.get('worker') else ' ever started')
             journal.append(dict(fact, t='queue-requeued', reason=reason))
             requeued += 1
             drop_reservation(row)
             claim = dict({k: row.get(k) for k in ('worker', 'decision_id', 'to', 'source_generation')}, started_at=started)
-            ran = row.get('worker') or row.get('launch_attempted')
+            ran = not rests and (row.get('worker') or row.get('launch_attempted'))
             # The ask's age: a relaunch does not make it new.
-            old = needs_triage(item, ts) if item else ts - (row.get('at') or started) > TRIAGE_S
+            old = not rests and (needs_triage(item, ts) if item else ts - (row.get('at') or started) > TRIAGE_S)
             clear_claim(row)
-            if claim['worker']:
+            if rests:
+                row.pop('agent', None), row.pop('agent_why', None)   # a new chat, so the balance picks its provider
+            elif claim['worker']:
                 row['last_claim'] = claim
             if ran:
                 row['attempts'] = row.get('attempts', 0) + 1
@@ -4674,9 +4705,12 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
             not row_project(row) and (row.get('project_root') == common or row.get('cwd') in (root, common)
                 or (row.get('cwd') and str(Path(row['cwd']).resolve()) in (root, common))))
     existing, leads = [r for r in rows if local_row(r)], leads_in(terms)
-    eligible = [r for r in existing if r.get('state') == 'queued' and r.get('boundary') in (None, boundary) and not r.get('refilled')
+    at_rest = {t.get('address') for t in terms if t.get('status') in ('idle', 'done')}
+    eligible = [r for r in existing if r.get('boundary') in (None, boundary) and (
+                r.get('state') == 'paused' and r.get('rested') and r.get('worker') in at_rest and ts - r['rested'] >= HAND_CLAIM_S or
+                r.get('state') == 'queued' and not r.get('refilled')
                 and not r.get('source_id') and not follows_up(r, leads) and not r.get('stalled_followup')
-                and not ob_row(r)]
+                and not ob_row(r))]
     added = []
     def offer(key, label, brief, generation, constraints, owner=None):
         source_id = project + '/' + key
@@ -4811,9 +4845,11 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
               ask_watch.ask_brief(o),
               str(o.get('item', '')).replace(o.get('extra') or obligations.merge_commit(o), '') + '/' + str(o.get('next', '')), constraints, owner)
     # Native active and human holds apply equally to matching previously parked PR rows.
-    held_numbers = human_prs | set(sources)
+    # One that rested is that work itself: only a hold keeps it, or another live chat on the same pull request.
+    held_numbers, stops = human_prs | set(sources), {n for n, why in holds.items() if why == 'hold'}
     eligible = [r for r in eligible if r.get('source_id') or
-                not any((r['label'] + ' ').startswith('#' + n + ' ') for n in held_numbers)]
+                not any((r['label'] + ' ').startswith('#' + n + ' ') for n in (held_numbers if not r.get('rested') else stops | {
+                    n for n, chats in sources.items() if any(t.get('address') != r.get('worker') for t in chats)}))]
     if unread:
         eligible = [r for r in eligible if not names_pr(r)]
     for r in existing:
@@ -4871,7 +4907,9 @@ def prepare_reconcile(args):
     terms = agent_terminals(inventory=inventory, verify_bindings=True)
     unknown = 'native source bindings unavailable' if any(not isinstance(t.get('labels'), dict) for t in terms) else ''
     if not unknown and 'prs' not in shared:
-        shared.update(last=last_prs(root), prs=ahead.submit(open_prs, root, timeout=PR_READ_S, fresh=True))
+        last = last_prs(root)
+        rests = last is not None and last_prs(root, PR_REST_S) is not None
+        shared.update(last=last, prs=ahead.submit(lambda: last if rests else open_prs(root, timeout=PR_READ_S, fresh=True)))
     seen = ahead.submit(read_folders, terms, now_ts())   # who holds which branch, for the holds and the start
     ahead.shutdown(wait=False)
     stage('asks')
@@ -4987,7 +5025,24 @@ def prepare_reconcile(args):
     if event_key:
         with alloc.migration_log(history=False) as (_, append):
             append(dict(t='queue-reconcile', at=alloc.now(), event_key=event_key, decision_id=claim))
-    return {'added': added, 'claim': claim, 'discovery_notes': notes}
+    return {'added': added, 'claim': claim, 'discovery_notes': notes, **({'wakes': chosen['worker']} if not resume and chosen.get('worker') else {})}
+
+
+def wake(claim, worker):
+    """Tell a chat that rested for lack of room to go on; its row is running again. One that can't be told rests on and steps aside, and once it
+    has ended its task starts again from the note (settle_rows)."""
+    import lost_machine
+    told = lost_machine.tell(worker, 'resume heavy: there is room again. Go on with your task from your note.')
+    with queue_lock(), redirect_stdout(io.StringIO()):
+        rows = alloc.read_parked()
+        row = next((r for r in rows if r.get('decision_id') == claim), None)
+        if told and row:
+            cmd_started(argparse.Namespace(label=row['label'], worker=worker, claim=claim))
+        elif row:
+            release_claim(rows, row, 'the resting chat %s could not be told' % worker)
+            row.update(state='paused', worker=worker)
+            write(rows)
+    return {'launched': told, 'given_back': not told, 'worker': worker, 'machine': (row or {}).get('to')}
 
 
 def reconcile_event(args):
@@ -4999,6 +5054,8 @@ def reconcile_event(args):
     asked = now_ts()
     getattr(args, 'stage', lambda name: None)('start')
     getattr(args, 'renew', lambda seconds: None)(START_S)
+    if decision.get('wakes'):
+        return {**decision, **wake(claim, decision['wakes'])}
     with redirect_stdout(io.StringIO()) as output:
         path = ('clock' if os.environ.get('AGENT_FLEET_CLOCK_EVENT') == '1' else
                 'worker event' if getattr(args, 'drain_capacity', False) else None)

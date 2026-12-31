@@ -325,8 +325,8 @@ TEST: no `Not run:` list, skip line or N/A reason in a plan, gate record or hand
 resources or other sessions (the fix for a rebuilt PR whose ship stages were skipped to save machine
 capacity).
 
-DO read `status` first: it prints one `heavy slot <n>:` line per holder and one with the room measured now (`free: 9.0 GiB and 8.0 cores`,
-or `no room now: only …`, where `run` waits for its turn), then `simulators in use`, the `watchdog:` lines and `dev stacks`.
+DO read `status` first: it prints one `heavy slot <n>:` line per holder and one that says whether a step would start now (`free`,
+or `no room now: the processor is full: …`, where `run` waits for its turn), then `simulators in use`, the `watchdog:` lines and `dev stacks`.
 DO put EVERY heavy step under a lease, a priority session's included: wrap the command itself, e.g.
 `run --owner <session-id> --simulator <udid> -- xcodebuild test-without-building ...` or
 `run --owner <session-id> -- next build`. `run` takes any single foreground command, so no heavy step
@@ -568,7 +568,8 @@ upgrade that receipt under lock before any new admission; the owner and child id
 
 **Test runs, type checks, lints and builds of a chat go there by themselves:** `hooks/bash-guards.py` puts the gate in front of each one inside your
 command and changes nothing else; also inside the quotes of `ssh <machine> '…'`, so there that machine's own gate decides. You type it yourself for
-a script, a step inside `$(…)` or sent by `hc exec`, a stack and a simulator. Tests of up to three named files run at once. What stays outside
+a script, a step inside `$(… 2>&1)` or sent by `hc exec`, a stack and a simulator. Tests of up to three named files run at once, and so does
+every step while your chat has a slot of this machine: it gets no second one and would wait for itself. What stays outside
 stands as `ungated` in `state/local-capacity/telemetry.jsonl`, with its kind and reason and never the command.
 
 DO start every command over a minute from a Codex session on Linux as the one command of its call, under
