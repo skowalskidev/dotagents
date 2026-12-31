@@ -3121,6 +3121,13 @@ class StackTests(unittest.TestCase):
         # No running stack measured: the budgeted rule.
         self.assertEqual(gate.max_stacks(7.75, {"total": 2.1, "stacks": {}}), 2)
 
+    def test_a_virtual_machine_counts_a_stack_as_it_grows_not_as_it_rests(self):
+        rest = {"total": 0.6, "stacks": {"/w/a": 0.6}}
+        with mock.patch.object(gate, "stack_usage", return_value=rest), mock.patch.object(gate, "docker_vm_gib", return_value=5.8):
+            for colima, stacks in ((None, 5), ("/x/colima", 1)):
+                with mock.patch.object(gate.shutil, "which", return_value=colima):
+                    self.assertEqual(gate.stack_ceiling({"/w/a": {}}, ["/w/a"])[0], stacks)
+
     def test_third_stack_is_admitted_when_measured_memory_has_room(self):
         now = time.time()
         self.host["activity"] = {"/w/a": now, "/w/b": now}
@@ -3552,7 +3559,7 @@ class StackTests(unittest.TestCase):
     def test_a_mac_without_docker_desktop_runs_its_virtual_machine_only_while_a_stack_needs_it(self):
         fake, up = Path(self.tmp.name) / "bin", Path(self.tmp.name) / "up"
         fake.mkdir()
-        for name, text in (("colima", f"case $1 in start) touch {up};; stop) rm {up};; esac"),
+        for name, text in (("colima", f'case $1 in start) for size; do :; done; echo "$size" > {up};; stop) rm {up};; esac'),
                            ("docker", f"[ -e {up} ] || {{ echo 'failed to connect: check if the daemon is running' >&2; exit 1; }}; case $1 in info) echo 29;; events) echo $STARTED;; esac")):
             (fake / name).write_text(f"#!/bin/sh\n{text}\n")
             (fake / name).chmod(0o755)
@@ -3563,6 +3570,8 @@ class StackTests(unittest.TestCase):
             for workspace in ("/w/one", "/w/two"):
                 gate.stack_acquire(self.root, "alpha" + workspace[3:], workspace)
             self.assertTrue(up.exists())
+            self.assertGreaterEqual(int(up.read_text()), 4, "its memory comes from this machine's")
+            self.assertEqual([gate.docker_vm_size(ram) for ram in (None, 8, 16, 32, 64)], [6, 4, 6, 12, 12])
             gate.stack_release(self.root, "/w/one")
             self.assertTrue(up.exists(), "the other stack is starting in it")
             gate.stack_release(self.root, "/w/two")

@@ -65,17 +65,17 @@ MAX_TEST_BROWSERS = 1  # watchdog: more Chrome for Testing instances than this i
 STACK_GIB_EACH = 3  # Docker VM memory budgeted per local dev stack when no running stack can be measured
 STACK_CEILING = 2  # most local dev stacks at once on that unmeasured budget
 STACK_MIN_GIB = 1  # smallest per-stack memory a measurement may claim (a stack still booting reads low)
-# grew to 3.0 GiB and its web server to 1.3 before the kernel killed them (22 Dec 2026, a 7.1 GiB box that was allowed
-# 6 stacks because one at rest read 0.6 GiB)
+STACK_GROWN_GIB = 3.6  # one stack after an hour of walks: 3.0 GiB of functions beside 0.6. At rest it reads 0.6, so a count by that is too high
 STACK_RESERVE = 1  # stacks' worth of Docker VM memory kept free beyond the measured use
 STACK_IDLE_MIN = 60  # a stack with no live session and no change for this long is idle
 STACK_HELD_QUIET_MIN = 120  # a stack a live session holds with no change for this long is named by the watchdog
 STACK_KEEP_MAX_HOURS = 24  # longest keep-until marker a stack owner may set
 STACK_TEST_KEEP_HOURS = 4  # keep-until marker `stack-start` sets: one evening of testing
-# A Mac's engine without an administrator, sized to stand beside a simulator on 16 GB. It leaves ~/.ssh/config alone and sees the two places where checkouts stand.
+# A Mac's engine without an administrator. It leaves ~/.ssh/config alone and sees the two places where checkouts stand.
+# Its memory is 3/8 of the Mac's, 6 GiB on 16 GB: with 4 the kernel killed a stack's functions in the middle of a walk (they grow to 3 GiB in use).
 DOCKER_VM_QUIET_MIN = 10
-DOCKER_VM = ["colima", "start", "--cpus", "4", "--memory", "4", "--disk", "40", "--ssh-config=false",
-             "--mount", "%s:w" % Path.home(), "--mount", "/private/tmp:w"]
+DOCKER_VM = ["colima", "start", "--cpus", "4", "--disk", "40", "--ssh-config=false",
+             "--mount", "%s:w" % Path.home(), "--mount", "/private/tmp:w", "--memory"]
 STACK_START_GRACE_MIN = 15  # a stack lease counts this long before its containers appear
 PRIORITY_DEFAULT_MIN = 60
 PRIORITY_MAX_MIN = 180
@@ -1830,6 +1830,10 @@ def docker_json_lines(args):
     return result.stdout
 
 
+def docker_vm_size(ram):
+    return max(4, min(12, int((ram or 16) * 3 // 8)))
+
+
 def docker_vm(up, leases=None, quiet=False):
     """The virtual machine of a Mac without Docker Desktop (Colima, dotfiles/mac-worker-userspace.sh): it starts for a stack and stops
     after the last one, so nothing of it runs by itself. Elsewhere there is no `colima`, and this does nothing.
@@ -1845,7 +1849,8 @@ def docker_vm(up, leases=None, quiet=False):
     if up:
         with open(shutil.which("colima"), "rb") as one:  # its program file is the lock: of two starts at once the second finds it running
             fcntl.flock(one, fcntl.LOCK_EX)
-            done = None if runs() else subprocess.run(DOCKER_VM, capture_output=True, text=True, timeout=600, check=False)
+            done = None if runs() else subprocess.run([*DOCKER_VM, str(docker_vm_size(host_platform.memory_capacity().get("ram_gib")))],
+                                                                  capture_output=True, text=True, timeout=600, check=False)
         if done and done.returncode:
             raise GateError("the Docker virtual machine did not start: %s" % (done.stderr.strip().splitlines() or ["no words"])[-1])
     elif runs() and not stop_refusal():
@@ -1981,6 +1986,8 @@ def stack_ceiling(running, use):
     usage = stack_usage(running)
     starting = len([ws for ws in use if ws not in running])
     ceiling = max_stacks(vm_gib, usage, starting)
+    if vm_gib and shutil.which("colima"):  # a machine of fixed size: what does not fit is killed in it, the Mac's own free memory does not help
+        ceiling = min(ceiling, max(1, int(vm_gib // STACK_GROWN_GIB)))
     return ceiling, vm_gib, usage
 
 
