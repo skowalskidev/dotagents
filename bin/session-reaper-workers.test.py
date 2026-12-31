@@ -590,6 +590,11 @@ class OnePass(unittest.TestCase):
                 patch.object(r, "tick_passes", side_effect=lambda event: order.append("works") or []):
             r.tick("MachineHealth")
             self.assertEqual(order, ["parks", ("waits", 60), "works"], "its caller ends it after 125 s")
+            order.clear()
+            os.utime(self.state / "tick.pressure-stamp", (time.time() - 400,) * 2)
+            with open(self.state / "tick.lock", "a") as waits:
+                r.fcntl.flock(waits, r.fcntl.LOCK_EX)
+                self.assertEqual((r.tick("Wake"), r.tick("Wake"), order), ([], [], ["parks"]), "a tick beside one that waits parks, once in five minutes")
             with r.machine_turn() as mine:
                 self.assertFalse(mine, "a pass that may not wait leaves the work to a later one")
             with r.machine_turn(parks=True) as mine:
@@ -597,6 +602,18 @@ class OnePass(unittest.TestCase):
             free[0] = True
             with r.machine_turn() as mine:
                 self.assertTrue(mine)
+
+    def test_a_merge_reaches_the_other_machines_before_it_waits_for_a_turn(self):
+        order = []
+        with patch.object(r, "trigger_remotes", side_effect=lambda repo: order.append("servers") or {}), \
+                patch.object(r.host_platform, "step_aside", side_effect=lambda *a: order.append("waits") or True), \
+                patch.object(r, "MERGE_LAG_S", 0):
+            r.run_once("/repo/a", [], "PRDone", "s", pr="7")
+            self.assertEqual(order, ["servers", "waits"])
+            order.clear()
+            with patch.object(r, "pr_still_open", return_value=True):
+                r.run_once("/repo/a", [], "PRDone", "s", pr="7")
+            self.assertEqual(order, ["waits", "servers", "waits"])
 
     def test_a_tick_waits_for_its_turn_and_a_second_tick_does_not_queue_behind_it(self):
         with patch.object(r, "docker_firewall", return_value={}), patch.object(r, "supervise") as supervise, \

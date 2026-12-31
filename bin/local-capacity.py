@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Cooperative, machine-wide admission for local heavy commands, simulators and dev stacks.
 
-Any number of owners hold a heavy lease at once, one lease per owner, and at most
-MAX_BOOTED_SIMULATORS simulator is claimed, leased or booted machine-wide. A priority owner named
+Any number of owners hold a heavy lease at once, one lease per owner, and MAX_BOOTED_SIMULATORS simulator is claimed, leased or
+booted machine-wide, a second one only for live and high work whose memory fits. Work that goes first is not refused: lower work here
+yields to it (GivesWay), gives the simulator back when asked (wait_for_simulator) or goes on on a server (session_park.py give-way). A priority owner named
 by `prioritize`, or an item ordered first, gets more of a busy processor (step_share) and stops nobody. Proven session workers share
 its priority under their own --owner. Load, a busy processor, the number of steps, swap and memory pressure refuse no start: the
 machine shares itself (Simon, 30 Dec 2026). What a machine can't do by itself still holds a step (start_reason): his sleep
@@ -109,6 +110,10 @@ class Busy(GateError):
     """Deferred, exit 75. `kind` names a cap refusal and `first` what runs before it, for the log row."""
     kind = first = None
     memory = False  # what is missing is memory
+    lower = ()  # the simulators that lower work holds
+    ended = ()  # and those whose claim nobody seems to live for
+    heads = False  # it waits for room and nobody stands before it, so it makes some
+    passes = False  # it ends by itself, so whoever may wait stands in the line however long it takes
     wait_kind = None
 
     def waiting(self, kind):
@@ -119,7 +124,7 @@ class Busy(GateError):
 
 def cap_busy(kind, message, first=""):
     busy = Busy(message)
-    busy.kind, busy.first = kind, first
+    busy.kind, busy.first, busy.passes = kind, first, kind in ("room", "simulator", "stack")
     return busy
 
 
@@ -1105,10 +1110,12 @@ def start_reason():
 
 
 def admission_guard(what):
-    """Refuse a start for start_reason, for every owner, priority included."""
+    """Refuse a start for start_reason, for every owner, priority included. His sleep and a lack of memory pass; waiting frees no disk."""
     reason = start_reason()
     if reason:
-        raise cap_busy("machine", "%s deferred: %s; it starts once that has passed" % (what, reason)).waiting("host")
+        busy = cap_busy("machine", "%s deferred: %s; it starts once that has passed" % (what, reason))
+        busy.passes = "sleep order" in reason or "available memory" in reason
+        raise busy.waiting("host")
 
 
 BACKGROUND_RECHECK_SECONDS = 180
@@ -1240,7 +1247,32 @@ def handoff(root, owner, keep_workspace=None):
     return lines + handoff_stacks(root, owner, keep)
 
 
-def claim_sim(root, udid, owner, keep_previous=False):
+def claim_sim_wait(root, udid, owner, keep_previous=False, wait_seconds=None, level=None):
+    """claim_sim that stands in the line while the simulator is taken, until it has it or as long as it said."""
+    level = level or my_level(owner)
+    room, started = ask_room(root, "simulator", owner), time.monotonic()
+    room["row"]["rank"] = ROOM_RANK[level]
+    wait, failed = math.inf if wait_seconds is None else wait_seconds, None
+    try:
+        while True:
+            try:
+                claim_sim(root, udid, owner, keep_previous, level, room["row"]["asked"])
+                room["row"]["runs"] = True  # it has it, so its place goes
+                return
+            except Busy as exc:
+                failed = (failed or time.monotonic()) if isinstance(exc, ProbeFailed) else None
+                if not wait or not (exc.passes or isinstance(exc, StateLockBusy) or failed and time.monotonic() - failed < WAIT_SECONDS):
+                    raise
+                between_looks(root, room, room, exc)
+                left = started + wait - time.monotonic()
+                if left <= 0:
+                    raise
+                time.sleep(min(RETRY_SECONDS, left))
+    finally:
+        leave_room(room)
+
+
+def claim_sim(root, udid, owner, keep_previous=False, level="normal", asked=None):
     if not UDID.fullmatch(udid) or not OWNER.fullmatch(owner):
         raise GateError("claim-sim needs a UUID simulator ID and a safe owner label")
     require_simulator_host()
@@ -1250,19 +1282,23 @@ def claim_sim(root, udid, owner, keep_previous=False):
     if warning:
         print("capacity warning: " + warning, file=sys.stderr)
     admission_guard("simulator claim")
+    fits = second_simulator_fits(root, level)
     with locked(root):
         legacy = legacy_claims()
         if udid in legacy:
             raise Busy("simulator %s has an unverified legacy claim by %s; inspect and migrate it" % (udid, legacy[udid]))
         claims = read_claims(root)
-        if udid in claims and claims[udid] != owner:
-            raise Busy("simulator %s is claimed by %s" % (udid, claims[udid]))
         states = [read_state(root, slot=name) for name in slots(root)]
+        if udid in claims and claims[udid] != owner:
+            raise simulator_taken(root, states, [udid], level, "simulator %s is claimed by %s" % (udid, claims[udid]), claims[udid])
         if not keep_previous:
             for line in handoff_sims(root, claims, states, owner, udid):
                 print(line, file=sys.stderr)
             write_claims(root, claims)
-        enforce_simulator_cap(root, states, observe_booted(), udid)
+        if keep_previous and not fits:
+            refuse_own(claims, owner, udid)
+        enforce_simulator_cap(root, states, observe_booted(), udid, level, fits, udid in claims, asked)
+        holder_note(root, udid, owner, chat=this_chat(), level=level, **({} if udid in claims else {"asked": 0}))
         if udid not in claims:
             # Record the invoking checkout, not a guessed path from its possibly shared label.
             # Repeating a claim must not replace its existing (or unknown) provenance.
@@ -1406,6 +1442,9 @@ def reclaim_sim(root, udid):
         if owner_session_live(owner, claim_workspace(root, udid)):
             raise GateError("simulator %s is claimed by %s, which has a live session; only that owner runs "
                             "xcrun simctl shutdown %s then release-sim" % (udid, owner, udid))
+        chat = holder_note(root, udid, owner).get("chat")
+        if chat and not chat_ended(chat):  # a checkout beside the folder its chat began in shows no session
+            raise GateError("simulator %s is claimed by %s, whose chat %s has not ended" % (udid, owner, chat))
         if probe_devices().get(udid) is not None:
             shutdown_owned(udid)
         claims = read_claims(root)
@@ -1433,14 +1472,206 @@ def simulators_in_use(root, states, booted, snapshot=None):
             for udid, text in owners.items()}
 
 
-def enforce_simulator_cap(root, states, booted, target):
+def my_level(owner, cwd=None, env=None):
+    """The level of the work that asks, as every step's (machine_allocator.step_priority); normal when it cannot be read."""
+    try:
+        import machine_allocator
+        env = os.environ if env is None else env
+        return machine_allocator.step_priority(None, machine_allocator.read_hold() or {}, cwd or os.getcwd(), env.get("HC_TERMINAL_ID"),
+                                               env, (), owner)[0]
+    except Exception:  # noqa: BLE001 - an unread level gives nobody way and takes nothing
+        return "normal"
+
+
+def second_simulator_fits(root, level):
+    """Whether one more simulator fits beside what runs, what that still has to take and his share. Only live and high work may ask."""
+    if ROOM_RANK[level] >= 2:
+        return False
+    import finish_time
+    import machine_allocator
+    with locked(root):
+        running = [r for r in rooms(root) if r["runs"]]
+    use, have = used_now(running), memory_now().get("mem_available_gib")
+    return have is not None and have - machine_allocator.HIS_SHARE[0] * machine_allocator.his_mac(load_counts_io()) - sum(
+        max(0, r["gib"] - use.get(r["pid"], (0,))[0]) for r in running) >= finish_time.need("simulator", root / "telemetry.jsonl")[0]
+
+
+def this_chat():
+    return (os.environ.get("HC_TERMINAL_ID") or "").rsplit("/", 1)[-1][:40]
+
+
+def holder_note(root, udid, owner, **new):
+    """{owner, chat, level, asked} of the claim this owner has on a simulator, after writing `new` into it; {} when nothing is known of
+    it. A new claim writes it anew, so what was said to the holder before counts no more. Call under `locked`."""
+    fd = secure_open(root / ("holder-%s" % udid))
+    try:
+        try:
+            note = json.loads(os.read(fd, 1025))
+        except ValueError:
+            note = {}
+        note = note if note.get("owner") == owner else {}
+        if new:
+            note = dict(note, owner=owner, **new)
+            data = json.dumps(note).encode()
+            os.pwrite(fd, data, 0)
+            os.ftruncate(fd, len(data))
+        return note
+    finally:
+        os.close(fd)
+
+
+def holder_rank(root, states, udid):
+    """The level of the work that holds a simulator: the best of its claim, its running step and what its chat does now. 0, so it gives
+    nobody way, when nothing names that work: it may be his own."""
+    lease = next((lease for lease in states if lease and lease["simulator"] == udid), None)
+    ranks = [r["rank"] for r in rooms(root) if lease and r["pid"] == lease["pid"]]
+    record = read_claim_records(root).get(udid)
+    owner = record["owner"] if isinstance(record, dict) else record
+    note = holder_note(root, udid, owner) if owner else {}
+    if note.get("level"):
+        now = ROOM_RANK[my_level(owner, record["workspace"] if isinstance(record, dict) else "/", {"HC_TERMINAL_ID": note.get("chat")})]
+        ranks += [ROOM_RANK[note["level"]], *([now] if now < 2 else [])]
+    return min(ranks, default=0)
+
+
+def refuse_own(claims, owner, target):
+    """Who has claimed another simulator itself would wait for itself, so this one is said at once and never stands in the line."""
+    if own := [udid for udid in claims if udid != target and claims[udid] == owner]:
+        raise Busy("simulator %s is claimed by %s itself; claim-sim --udid %s hands it over" % (", ".join(own), owner, target)).waiting("itself")
+
+
+def simulator_taken(root, states, taken, level, text, who):
+    """The Busy of a run or claim that waits for a simulator another one has; `lower`: those that lower work has."""
+    hints = {udid: hint for udid in taken if (hint := reclaim_hint(root, states, udid))}
+    busy = cap_busy("simulator", text + "".join("; " + hint for hint in hints.values()), who)
+    busy.ended = list(hints)
+    busy.lower = [udid for udid in taken if ROOM_RANK[level] < min(2, holder_rank(root, states, udid))]
+    return busy
+
+
+def enforce_simulator_cap(root, states, booted, target, level="normal", fits=False, has=False, asked=None):
+    """One simulator at a time, and a second beside it for live and high work whose memory fits (`fits`). Whoever finds it taken stands
+    in the line (`place`), and lower work that holds it is asked for it (wait_for_simulator). Who has claimed it already (`has`) goes
+    on until it gives it back, or two claims would wait for each other: its memory still waits for room (take_room)."""
+    if has:
+        return
+    now = time.time()
     others = {udid: text for udid, text in simulators_in_use(root, states, booted).items() if udid != target}
-    if len(others) >= MAX_BOOTED_SIMULATORS:
-        hints = [hint for hint in (reclaim_hint(root, states, udid) for udid in sorted(others)) if hint]
-        raise Busy("simulator deferred: %d of %d machine-wide simulator(s) already in use: %s; stage ONE simulator "
-                   "and switch its backend between runs, or wait until that holder shuts down and runs release-sim%s"
-                   % (len(others), MAX_BOOTED_SIMULATORS, "; ".join(sorted(others.values())),
-                      "".join("; " + hint for hint in hints)))
+    first = [r["what"] for r in rooms(root) if r.get("sim") and not r["runs"] and r["pid"] != os.getpid()
+                            and place(r, now) < place({"rank": ROOM_RANK[level], "asked": asked or now}, now)]
+    if len(others) < MAX_BOOTED_SIMULATORS + bool(fits) and not first:
+        return
+    if not others:
+        raise cap_busy("simulator", "simulator deferred: before it in the line: %s" % ", ".join(first), ", ".join(first))
+    raise simulator_taken(root, states, sorted(others), level, "simulator deferred: %d of %d machine-wide simulator(s) already in use: %s; "
+                          "stage ONE simulator and switch its backend between runs, or wait until that holder shuts down and runs release-sim"
+                          % (len(others), MAX_BOOTED_SIMULATORS, "; ".join(sorted(others.values()))), "; ".join(sorted(others.values())))
+
+
+SIMULATOR_WANTED = (
+    "[from capacity] Work that goes first needs the simulator, and this Mac has no memory for two. End your current step and save what it shows. "
+    "Then shut your simulator down (xcrun simctl shutdown %s) and run: python3 ~/.agents/bin/local-capacity.py release-sim --udid %s --owner %s . "
+    "Go on with what needs no simulator. When the person at this Mac looks at it or tests on it, keep it. To get it back, start claim-sim again in "
+    "the background now: it stands in the line and goes on by itself.")
+
+
+def wait_for_simulator(root, room, busy):
+    """Stand in the line for a simulator, and ask the chat whose lower work has claimed it, once an hour, to end its step and give it
+    back. Nobody takes it away: its owner shuts it down itself."""
+    room["row"].update(waits="simulator", runs=False)
+    now, due = time.time(), []
+    try:
+        with locked(root):
+            write_room(room)
+            claims = read_claims(root)
+            for udid in busy.lower:
+                note = holder_note(root, udid, claims.get(udid))
+                if now - note.get("asked", 0) >= AGE_S:
+                    holder_note(root, udid, claims.get(udid), asked=now)
+                    due.append((udid, claims.get(udid), note.get("chat")))
+    except StateLockBusy:
+        return  # the next look does it
+    for udid, owner, chat in due:
+        told = chat and tell(chat, SIMULATOR_WANTED % (udid, udid, owner))
+        print("capacity: lower work holds simulator %s; %s" % (udid, "asked %s to give it back" % chat if told else
+                                                               "no chat of it was found here, so it is free when its step ends"), file=sys.stderr)
+
+
+def tell_lead(text):
+    """The lead of this terminal's area, else who started it."""
+    try:
+        import agent_roles
+        me, live = os.environ.get("HC_TERMINAL_ID") or "", agent_roles.seats()
+        lead = agent_roles.area_of(me, live) if live else ""
+        lead = live["terms"].get(me, {}).get("parent") if live and lead in ("", me) else lead
+    except Exception:  # noqa: BLE001 - an unread list tells nobody; the wait's own lines stand
+        return False
+    return bool(lead) and tell(lead, text)
+
+
+def tell_waiting(room, exc):
+    """Once, after FIRST_STARTS_S: who waits on the Mac he works at and for what, so its lead can put it first. Tried every ten minutes
+    until it was heard."""
+    waited, now = time.time() - room["row"]["asked"], time.monotonic()
+    if waited >= FIRST_STARTS_S and room.get("tell", 0) is not None and now >= room.get("tell", 0):
+        room["tell"] = None if tell_lead(
+            "[from capacity] A step has waited on the Mac for %d minutes: %s: %s. It goes on waiting. If it must go now, its chat ends that wait and starts it "
+            "again with --priority high, and so each step after it (a claim-sim and its run each take their own): it keeps its place." % (
+                waited // 60, room["row"]["what"], exc)) else now + AGE_S / 6
+
+
+def chat_ended(chat=None):
+    """Whether a chat, or the one this wait belongs to, has ended, so nobody is left to use what it holds or waits for. Its Herdr terminal
+    says so: a wait started detached has no parent program to ask. False when that can't be read, and outside Herdr."""
+    try:
+        import machine_allocator
+        chat = chat or this_chat()
+        said = json.loads(machine_allocator.run_hc(["hc", "get", chat, "--json"], capture_output=True, text=True, timeout=15, check=False).stdout) if chat else {}
+        return said.get("state") == "finished" or (said.get("error") or {}).get("kind") == "not_found"
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return False
+
+
+def between_looks(root, room, seen, exc):
+    """What every wait does after a look in vain: it says why, room is made (on his Mac every ten minutes, elsewhere once, once more when it
+    is memory), lower work is asked for the simulator, on his Mac the lead is told once, and it ends with its chat."""
+    import machine_allocator
+    now, memory = time.monotonic(), exc.memory or "available memory" in str(exc)
+    mac = bool(room) and exc.passes and exc.kind != "machine" and machine_allocator.his_mac(load_counts_io())
+    his = mac and exc.heads
+    if "deferred: " in str(exc) and (memory not in seen.setdefault("reclaimed", []) or his and now - seen.get("made", -math.inf) > AGE_S / 6):
+        seen["reclaimed"].append(memory)
+        seen["made"] = now
+        for line in reclaim_under_pressure(root, memory, LEVELS[room["row"]["rank"]] if room else my_level(""), his):
+            print("capacity reclaim: %s" % line, file=sys.stderr)
+    if exc.passes and exc.ended and now - seen.get("freed", -math.inf) >= WAIT_SECONDS:
+        seen["freed"] = now
+        for udid in exc.ended:
+            try:
+                with locked(root):
+                    chat = holder_note(root, udid, read_claims(root).get(udid)).get("chat")
+                if chat:  # a claim that names no chat is left to a person
+                    print("capacity reclaim: %s" % reclaim_sim(root, udid), file=sys.stderr)
+            except GateError:
+                pass  # somebody lives for it after all, or it could not be read: asked again in five minutes
+    if mac:
+        tell_waiting(room, exc)
+    if exc.kind == "simulator" and exc.passes and room:
+        wait_for_simulator(root, room, exc)
+    say_waiting(room, exc)
+    if now - seen.setdefault("looked", now) >= WAIT_SECONDS:
+        seen["looked"] = now
+        if chat_ended():
+            print("the chat that started this has ended, so it waits no longer", file=sys.stderr)
+            raise exc
+
+
+def tell(address, text):
+    try:
+        import machine_allocator
+        return machine_allocator.run_hc(["hc", "send", address, text], capture_output=True, timeout=15, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def parse_elapsed(value):
@@ -2023,23 +2254,29 @@ def stack_sweep(apply, exclude=None, leases=None, at_cap=False, leased_only=Fals
 PARK = Path(__file__).resolve().with_name("session_park.py")
 
 
-def reclaim_under_pressure(root, memory=False):
+def reclaim_under_pressure(root, memory=False, level="low", ask=False):
     """The host deferred heavy work: stop the stacks the idle sweep proves abandoned (no live session in the
     workspace, quiet STACK_IDLE_MIN, no keep marker) now, instead of at the next session start, so their
     Docker VM memory and CPU return to the waiting work. Held stacks are only named (watchdog). Under memory
-    pressure also run `session_park.py auto` once (parks done/idle sessions, measures, tunes). Never raises."""
+    pressure also start `session_park.py auto` (parks done/idle sessions, measures, tunes); `ask`: at least ask lower chats that
+    need no Mac to go on on a server, which gives processor time back too. Never raises."""
     try:
         lines = list(stack_sweep(True, leases=read_stack_leases(root)))
     except (GateError, OSError, ValueError, subprocess.SubprocessError) as exc:
         lines = ["stack sweep skipped: %s" % exc]
-    if memory and PARK.exists() and not sandboxed():  # from inside one, a session's background job cannot be seen
-        try:
-            out = subprocess.run([sys.executable, str(PARK), "auto", "--room"], capture_output=True, text=True,
-                                 timeout=120, check=False)
-            lines += [line for line in out.stdout.splitlines() if line.strip()]
-        except (OSError, subprocess.SubprocessError) as exc:
-            lines.append("session park skipped: %s" % type(exc).__name__)
+    if memory or ask:
+        make_way(level, memory)
     return lines
+
+
+def make_way(level, memory=True):
+    """Start one pass of session_park.py on its own: it saves and closes chats, so no wait and no time limit of ours may cut it."""
+    if PARK.exists() and not sandboxed():  # from inside one, a session's background job cannot be seen
+        try:
+            subprocess.Popen([sys.executable, str(PARK), "auto", *(["--room"] if memory else []), "--for", level], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            pass  # the next look tries again
 
 
 def read_stack_leases(root):
@@ -2142,9 +2379,18 @@ def stack_acquire(root, owner, workspace, keep_hours=None, keep_previous=False, 
             others = {ws: text for ws, text in stacks_in_use(leases, running).items() if ws != workspace}
             ceiling, _, usage = stack_ceiling(running, others)
             # Only a measured Docker VM of its own size (macOS) can be full; on Linux containers share the host's memory.
-            if len(others) >= ceiling and load_counts_io() and (usage or {}).get("stacks"):
-                raise Busy("stack start deferred: %d of %d local dev stacks in use: %s; stop one you own, or retry "
-                           "when one stops" % (len(others), ceiling, "; ".join("%s (%s)" % item for item in sorted(others.items()))))
+            if load_counts_io() and (usage or {}).get("stacks"):
+                now = time.time()
+                first = [r["what"] for r in rooms(root, room["path"]) if r.get("waits") == "stack" and place(r, now) < place(room["row"], now)] if room else []
+                if len(others) + len(first) >= ceiling:
+                    busy = cap_busy("stack", "stack start deferred: %d of %d local dev stacks in use: %s; stop one you own, or it starts once one stops" % (
+                        len(others), ceiling, "; ".join(["%s (%s)" % item for item in sorted(others.items())] + ["before it: " + what for what in first])))
+                    if not first and all((leases.get(ws) or {}).get("owner") == owner for ws in others):
+                        busy.passes = False  # it would wait for itself
+                    elif room:
+                        room["row"].update(waits="stack", runs=False)
+                        write_room(room)
+                    raise busy
             if room:
                 take_room(root, room, reading)
         leases = {ws: lease for ws, lease in leases.items() if ws in stacks_in_use(leases, running)}
@@ -2171,7 +2417,7 @@ def stack_start(root, owner, workspace, hours, keep_previous, command):
     workspace = canonical_workspace(workspace)
     secure_root(root)
     held = workspace in read_stack_leases(root)
-    room, deadline = ask_room(root, "stack", owner, STACK_GIB_EACH, 1), time.monotonic() + MAX_WAIT_MIN * 60
+    room = ask_room(root, "stack", owner, STACK_GIB_EACH, 1)
     try:
         while True:
             room["row"]["rank"] = ROOM_RANK[step_share(root, command, owner)[0]]
@@ -2179,9 +2425,9 @@ def stack_start(root, owner, workspace, hours, keep_previous, command):
                 lines = stack_acquire(root, owner, workspace, hours, keep_previous, room)
                 break
             except Busy as exc:
-                if exc.kind != "room" or time.monotonic() >= deadline:
+                if not (exc.passes or isinstance(exc, StateLockBusy)):
                     raise
-                print("capacity waiting: %s" % exc, file=sys.stderr)
+                between_looks(root, room, room, exc)
                 time.sleep(RETRY_SECONDS)
         for line in lines:
             print(line)
@@ -2406,8 +2652,7 @@ def acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=False
         notice = displaced_priority_notice(root, owner)
         if notice:
             longer = type(exc)("%s; %s" % (exc, notice))
-            longer.kind, longer.first = exc.kind, exc.first
-            longer.wait_kind = exc.wait_kind
+            longer.__dict__.update(exc.__dict__)
             raise longer from exc
         raise
     notice = displaced_priority_notice(root, owner)
@@ -2470,8 +2715,9 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
     if admission is None:  # run_command asked before it took any lock
         admission_guard("simulator" if simulator else "heavy step")
     reap_dead_leases(root)
-    room = (admission or {}).get("room")
+    room, level = (admission or {}).get("room"), (admission or {}).get("level", "normal")
     reading = room_reading(root, room) if room else None
+    fits = bool(simulator) and second_simulator_fits(root, level)
     with locked(root):
         if not compute_only and (legacy_slot_dir() / "slot.d").exists():
             raise Busy("legacy native slot exists; inspect its holder before migration")
@@ -2500,22 +2746,24 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         if simulator:
             target = simulator.upper()
             if target in other_sims:
-                raise Busy("simulator %s is in use by another heavy lease" % target)
-            enforce_simulator_cap(root, held, observed, target)
+                raise simulator_taken(root, held, [target], level, "simulator %s is in use by another heavy lease" % target, target)
             claims = read_claims(root)
+            if not fits:
+                refuse_own(claims, owner, target)
+            enforce_simulator_cap(root, held, observed, target, level, fits, claims.get(target) == owner, room and room["row"]["asked"])
             legacy = legacy_claims()
             if target in legacy:
                 raise Busy("simulator %s has an unverified legacy claim by %s" % (target, legacy[target]))
             if target in claims and claims[target] != owner:
-                raise Busy("simulator %s is claimed by %s" % (target, claims[target]))
+                raise simulator_taken(root, held, [target], level, "simulator %s is claimed by %s" % (target, claims[target]), claims[target])
         booted = [udid for udid in observed if udid not in other_sims]
         if booted and not simulator:
             print("note: booted simulator %s has no lease; it holds back only another simulator" % ",".join(booted),
                   file=sys.stderr)
-        elif booted:
-            hints = ["%s: %s" % (udid, hint) for udid, hint in ((udid, reclaim_hint(root, held, udid)) for udid in booted) if hint]
-            raise Busy("heavy slot unavailable: booted simulators %s; inspect their owner and shut them down before acquiring%s"
-                       % (",".join(booted), "".join("; " + hint for hint in hints)))
+        elif simulator and target in booted:
+            busy = cap_busy("simulator", "simulator deferred: %s is booted with no lease; it starts once that one is shut down" % target, target)
+            busy.passes = target not in claims  # one its owner booted by hand needs that hand
+            raise busy
         if room:
             take_room(root, room, reading)
         lease = {"owner": owner, "pid": pid, "pid_start": start,
@@ -2530,27 +2778,51 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
 
 ROOM_PREFIX = "room-"  # one record per run that asks or runs, locked by its program: it ends with it, however that ends
 ROOM_RANK = {"live": 0, "high": 1, "normal": 2, "low": 3}
+LEVELS = list(ROOM_RANK)
 SAMPLE_SECONDS = 15
-FIRST_STARTS_S = 15 * 60  # the first of the line starts after this long whatever the machine says: one at a time harms little
+FIRST_STARTS_S = 15 * 60  # the first of the line on a server starts after this long whatever it says; on the Mac he works at its lead is told
 AGE_S = 3600  # and a run that waited this long counts one level higher, up to normal, so none waits for ever
 
 
-def used_by(pids):
-    """{pid: (GiB, cores)} that each program and all it started use now: no names, no arguments. {} when ps fails."""
+def used_by(pids, sims=None):
+    """{pid: (GiB, cores)} that each program and all it started use now: no names, no arguments. {} when ps fails. `sims`, {pid: UDID}, adds
+    the programs of the simulator a run holds, which Apple's service starts: without them its memory counted as taken and as still to come."""
     try:
         listed = capacity_probe(["/bin/ps", "-axo", "pid=,ppid=,rss=,pcpu="], capture_output=True, text=True, timeout=5, check=False).stdout
         rows = {int(f[0]): (int(f[1]), int(f[2]) / 1024 ** 2, float(f[3]) / 100) for f in map(str.split, listed.splitlines()) if len(f) == 4}
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
-    under, out = {}, {}
-    for pid, row in rows.items():
-        under.setdefault(row[0], []).append(pid)
-    for top in pids:
-        tree = [top]
-        for pid in tree:
-            tree += under.get(pid, ())
-        out[top] = tuple(sum(rows[pid][n] for pid in tree if pid in rows) for n in (1, 2))
-    return out
+    parents = {pid: row[0] for pid, row in rows.items()}
+    trees = {top: family(top, parents) for top in pids}
+    try:
+        for pid, udid in (simulator_of(process_table()) if sims else {}).items():
+            for top in (top for top in sims if sims[top] == udid):
+                trees[top].append(pid)
+    except GateError:
+        pass
+    return {top: tuple(sum(rows[pid][n] for pid in tree if pid in rows) for n in (1, 2)) for top, tree in trees.items()}
+
+
+def used_now(running):
+    return used_by([r["pid"] for r in running], {r["pid"]: r["sim"] for r in running if r.get("sim")}) if running else {}
+
+
+def family(top, parents):
+    """A program and all it started, from {program: parent}."""
+    under, tree = {}, [top]
+    for pid, parent in parents.items():
+        under.setdefault(parent, []).append(pid)
+    for pid in tree:
+        tree += under.get(pid, ())
+    return tree
+
+
+def tree_of(pid):
+    try:
+        listed = capacity_probe(["/bin/ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=5, check=False).stdout
+        return family(pid, dict(tuple(map(int, line.split())) for line in listed.splitlines()))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
 
 
 def rooms(root, own=None):
@@ -2580,8 +2852,10 @@ def rooms(root, own=None):
 
 def ask_room(root, kind, owner, gib=None, cores=None, step=None):
     """A run's own record. What it needs comes from measured runs of its very command (finish_time.need). When the same step waited until a
-    moment ago and gave up or was killed, it takes that place in the line back."""
+    moment ago and gave up or was killed, it takes that place in the line back. On the Mac he works at it asks for half the cores at most:
+    processor time can be shared, and a build that takes 6.8 of 8 would never fit beside his 2."""
     import finish_time
+    import machine_allocator
     asked, what = time.time(), "%s by %s" % (kind, owner)
     for path in Path(root).glob(ROOM_PREFIX + "*"):
         try:
@@ -2595,8 +2869,29 @@ def ask_room(root, kind, owner, gib=None, cores=None, step=None):
         except (OSError, ValueError, KeyError):
             continue
     need = (gib, cores) if gib else finish_time.need(kind, root / "telemetry.jsonl", step)
-    return {"path": root / (ROOM_PREFIX + secrets.token_hex(8)), "fd": None, "row": {"asked": asked, "gib": need[0], "cores": min(need[1], os.cpu_count() or 1), "rank": 2,
-                                            "runs": False, "pid": os.getpid(), "what": what}}
+    return {"path": root / (ROOM_PREFIX + secrets.token_hex(8)), "fd": None, "row": {"asked": asked, "gib": need[0], "cores": min(need[1], (os.cpu_count() or 1) / (1 + machine_allocator.his_mac(load_counts_io()))), "rank": 2,
+                                            "runs": False, "pid": os.getpid(), "what": what, "chat": this_chat(),
+                                            "sim": kind == "simulator", "waits": ""}}  # waits: for what it waits before it needs room
+
+
+def write_room(room):
+    """The run's record, locked by this program as long as it lives."""
+    if room["fd"] is None:
+        room["fd"] = secure_open(room["path"])
+        fcntl.flock(room["fd"], fcntl.LOCK_EX)
+    data = json.dumps(room["row"]).encode()
+    os.pwrite(room["fd"], data, 0)
+    os.ftruncate(room["fd"], len(data))
+
+
+def say_waiting(room, exc):
+    """One line when the reason is another one, else every five minutes: a wait may last hours."""
+    said, now = re.sub(r"[\d.]+", "#", str(exc)), time.monotonic()
+    last = room.get("said") if room else None
+    if not last or last[0] != said or now - last[1] >= WAIT_SECONDS:
+        print("capacity waiting: %s" % exc, file=sys.stderr, flush=True)
+        if room is not None:
+            room["said"] = (said, now)
 
 
 def leave_room(room):
@@ -2618,45 +2913,47 @@ def room_reading(root, room):
     return memory_now(), idle
 
 
+def place(row, now):
+    """Its place in every line: the level, one level better for each hour it waits, then its age."""
+    return (row["rank"] if row["rank"] < 2 else max(2, row["rank"] - int((now - row["asked"]) // AGE_S)), row["asked"])
+
+
 def take_room(root, room, reading):
     """Start this run or raise Busy: as Kubernetes, Slurm and Nomad do, it keeps what it needs free from the moment it starts, because
     the load of a start shows only later (31 Dec 2026: three heavy starts within seconds, load 718). It starts when its need fits
     beside what runs, what the others that run still have to take, what everyone before it in the line needs, so small runs
     never slip past a big one, and on a Mac his share. While the kernel says the machine chokes nothing but number 1 starts. Every run
-    starts in the end: number 1 at once, the first of the line when nothing else runs (on a Mac after FIRST_STARTS_S at the
-    latest), and waiting makes a run first (AGE_S). Call under `locked`."""
+    starts in the end: number 1 at once, the first of the line on a server when nothing else runs, and waiting makes a run first (AGE_S).
+    On the Mac he works at time alone starts nothing (31 Dec 2026, 04:52: a simulator that started after 15 minutes with nothing free
+    took the load from 130 to 576 while he sat there): room is made (run_command), and its lead is told. After those 15 minutes the ones
+    behind it no longer wait for it there: what fits beside his share goes on. Call under `locked`."""
     import machine_allocator
     row, (memory, idle), now = room["row"], reading, time.time()
-
-    def place(r):
-        return (r["rank"] if r["rank"] < 2 else max(2, r["rank"] - int((now - r["asked"]) // AGE_S)), r["asked"])
     others = rooms(root, room["path"])
-    before = [r for r in others if not r["runs"] and place(r) < place(row)]
+    why, memory_short, share = None, True, machine_allocator.HIS_SHARE if machine_allocator.his_mac(load_counts_io()) else (0, 0)
+    before = [r for r in others if not r["runs"] and not r.get("waits") and place(r, now) < place(row, now)
+              and not (any(share) and now - r["asked"] >= FIRST_STARTS_S)]
     running = [r for r in others if r["runs"]]
-    why, memory_short, share = None, True, machine_allocator.HIS_SHARE if load_counts_io() else (0, 0)
-    if row["rank"] >= 2 and (running or before or now - row["asked"] < FIRST_STARTS_S):
+    if row["rank"] >= 2 and (running or before or any(share) or now - row["asked"] < FIRST_STARTS_S):
         why = machine_allocator.stall_reason(memory)
         if not why and (running or before or any(share)):
-            use = used_by([r["pid"] for r in running]) if running else {}
+            use = used_now(running)
+            aside = [r["pid"] for r in running if r.get("yields") and r["rank"] > row["rank"]]  # in the background class (GivesWay): its cores are free for this one
+            idle = None if idle is None else idle + sum(use.get(pid, (0, 0))[1] for pid in aside)
             free = [None if have is None else have - share[n] - sum(r[key] for r in before) - sum(
-                max(0, r[key] - use.get(r["pid"], (0, 0))[n]) for r in running)
+                max(0, r[key] - use.get(r["pid"], (0, 0))[n]) for r in running if not (n and r["pid"] in aside))
                 for n, (key, have) in enumerate((("gib", memory.get("mem_available_gib")), ("cores", idle)))]
             memory_short = free[0] is not None and free[0] < row["gib"]
             if memory_short or free[1] is not None and free[1] < row["cores"]:
                 why = "it needs %.1f GiB and %.1f cores, free%s are %s" % (row["gib"], row["cores"], " beside Simon's share" if any(share) else "", " and ".join(
                     "%s %s" % ("?" if have is None else "%.1f" % max(0, have), unit) for have, unit in zip(free, ("GiB", "cores"))))
-    row["runs"] = not why
-    if room["fd"] is None:
-        room["fd"] = secure_open(room["path"])
-        fcntl.flock(room["fd"], fcntl.LOCK_EX)
-    data = json.dumps(row).encode()
-    os.pwrite(room["fd"], data, 0)
-    os.ftruncate(room["fd"], len(data))
+    row.update(runs=not why, waits="")
+    write_room(room)
     if why:
-        names = ["; %s: %s" % (word, ", ".join(r["what"] for r in sorted(rows, key=place)))
+        names = ["; %s: %s" % (word, ", ".join(r["what"] for r in sorted(rows, key=lambda r: place(r, now))))
                  for word, rows in (("before it", before), ("running", running)) if rows]
         busy = cap_busy("room", "%s deferred: %s%s; it starts by itself" % (row["what"], why, "".join(names)), "".join(names)[2:])
-        busy.memory = memory_short and not before  # only then does a parked chat help this one
+        busy.heads, busy.memory = not before, memory_short and not before  # only then does a parked chat help this one
         raise busy.waiting("slot")
 
 
@@ -3231,11 +3528,20 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
     if not command:
         raise GateError("run requires a foreground command after --")
     share = step_share(root, command, owner, level)  # asked again at every try: "this first" moves a waiting run up
+    import machine_allocator
     if "room" not in metrics:
         import finish_time
-        metrics["room"] = ask_room(root, finish_time.kind_of(command), owner, step=finish_time.step_of(command, os.getcwd()))
+        metrics["room"] = ask_room(root, "simulator" if simulator else finish_time.kind_of(command), owner, step=finish_time.step_of(command, os.getcwd()))
+        metrics["room"]["row"]["sim"] = (simulator or "").upper()
     metrics["room"]["row"]["rank"] = ROOM_RANK[share[0]]
-    admission = {"room": metrics["room"]}
+    if simulator and share[0] in machine_allocator.URGENT and "made" not in metrics and machine_allocator.share_short():
+        metrics["made"] = time.monotonic()  # a boot is a burst of over a hundred programs: lower steps yield and idle chats go before it
+        print("capacity: this Mac is short of the share kept for the person at it, so room is made before the simulator starts", file=sys.stderr, flush=True)
+        with locked(root):
+            write_room(metrics["room"])
+        for line in reclaim_under_pressure(root, True, share[0], True):
+            print("capacity reclaim: %s" % line, file=sys.stderr)
+    admission = {"room": metrics["room"], "level": share[0]}
     token = acquire(root, owner, os.getpid(), simulator, child_pending=True, allow_bridge=True,
                     second_slot_only=second_slot_only, compute_only=resource == "compute", admission=admission)
     owner = admission["owner"]
@@ -3285,7 +3591,10 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
             os.close(write_fd)
         deadline = metrics["start"] + max_seconds
         sample = metrics["start"] + SAMPLE_SECONDS
+        way = GivesWay(root, metrics["room"], child, simulator, metrics.get("made"))
         while True:
+            yielded = way.tick()
+            deadline, metrics["yielded"] = deadline + yielded, metrics.get("yielded", 0) + yielded
             if time.monotonic() >= sample:
                 sample = time.monotonic() + SAMPLE_SECONDS
                 metrics["gib"] = max(metrics.get("gib", 0), used_by([os.getpid()]).get(os.getpid(), (0,))[0])
@@ -3331,6 +3640,72 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
             signal.signal(sig, handler)
 
 
+SIMULATOR_NICE = 10  # behind what he does on the Mac, before the checks at 19
+
+
+class GivesWay:
+    """What a running step does for work that goes first. A lower one yields while higher work runs beside it (his order of 31 Dec 2026:
+    "make room for it"): on a Mac its own programs go to the background class, which gets the processor and the disk last, also while
+    higher work waits for room there; on Linux their weight says so already (memory_scope). It ends with the higher work. Nobody else's
+    program is touched. A live or high one on his Mac makes room for both (make_room)."""
+
+    def __init__(self, root, room, child, simulator=None, made=None):
+        self.root, self.room, self.child, self.simulator, self.made = root, room, child, simulator, made
+        self.boot, self.began = 0, time.monotonic()
+        self.yields, self.behind, self.at, self.next = False, False, self.began, 0
+
+    def tick(self):
+        """Look every RETRY_SECONDS. Returns the seconds it yielded since the last call: they are no part of its time limit."""
+        now = time.monotonic()
+        yielded, self.at = now - self.at if self.yields else 0, now
+        if self.simulator and now >= self.boot and sys.platform == "darwin":
+            self.calm_simulator(now)
+        if now >= self.next:
+            self.next = now + RETRY_SECONDS
+            try:
+                if self.room["row"]["rank"] < 2:
+                    self.make_room(now)
+                else:
+                    with locked(self.root):
+                        self.turn(any((r["runs"] or load_counts_io()) and r["rank"] < self.room["row"]["rank"] and not r.get("waits")
+                                      for r in rooms(self.root, self.room["path"])))
+            except (GateError, OSError):
+                pass  # it looks again in a moment
+        return yielded
+
+    def turn(self, yields):
+        if yields != self.yields:
+            self.yields = self.room["row"]["yields"] = yields
+            write_room(self.room)
+            print("capacity: " + ("work that goes first is here, so this step gets what that leaves" if yields else "this step has its share back"), file=sys.stderr)
+        if (yields or self.behind) and sys.platform == "darwin":  # at each look: it may have started new ones
+            tree = tree_of(self.child.pid)
+            for pid in tree:
+                host_platform.background(pid, yields)
+            self.behind = yields or not tree  # taken back at a later look when the list of programs couldn't be read
+
+    def calm_simulator(self, now):
+        """The programs of this run's own simulator go behind his: its boot is a burst of over a hundred, and Apple's service starts them, so
+        they don't take over the niceness of the command that asked. Looked for each second until they are there."""
+        try:
+            pids = [pid for pid, udid in simulator_of(process_table()).items() if udid == self.simulator.upper()]
+        except GateError:
+            pids = []  # an unread list costs the run nothing: it looks again
+        self.boot = now + (RETRY_SECONDS if pids or now - self.began > 180 else 1)
+        for pid in pids:
+            try:
+                os.setpriority(os.PRIO_PROCESS, pid, SIMULATOR_NICE)
+            except OSError:
+                pass  # it ended meanwhile
+
+    def make_room(self, now):
+        """Every ten minutes while his share is short: idle chats are parked, and lower ones asked to go on on a server (session_park.py)."""
+        import machine_allocator
+        if (self.made is None or now - self.made > AGE_S / 6) and machine_allocator.share_short():
+            self.made = now
+            make_way(LEVELS[self.room["row"]["rank"]])
+
+
 def cleanup_run(root, token, simulator):
     """Retry only lock acquisition; each attempt revalidates the exact token and resources."""
     deadline = time.monotonic() + CLEANUP_WAIT_SECONDS
@@ -3365,7 +3740,7 @@ def wait_breakdown(metrics, waited):
 
 def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=None,
                 resource="native", why=None, level=None):
-    room_seconds = MAX_WAIT_MIN * 60 if wait_seconds is None else wait_seconds  # a place in the line is kept, not asked for again
+    room_seconds = math.inf if wait_seconds is None else wait_seconds  # who stands in the line starts in the end, without asking again
     wait_seconds = WAIT_SECONDS if wait_seconds is None else wait_seconds
     if not math.isfinite(wait_seconds) or wait_seconds < 0 or wait_seconds > MAX_WAIT_MIN * 60:
         raise GateError("--wait-min must be 0..%d minutes (got %g); for a longer wait, rerun at the next task "
@@ -3375,7 +3750,6 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
     if resource not in ("native", "compute") or (resource == "compute" and simulator):
         raise GateError("compute resource cannot use a simulator")
     metrics = {"requested": time.monotonic(), "starter": outlive_starting_thread()}
-    deadline = metrics["requested"] + wait_seconds
     try:
         while True:
             try:
@@ -3400,19 +3774,17 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                             code = BUSY
                 break
             except Busy as exc:
-                memory = exc.memory or "available memory" in str(exc)
-                if "deferred: " in str(exc) and memory not in metrics.setdefault("reclaimed", []):  # once, and once more when it is memory
-                    metrics["reclaimed"].append(memory)
-                    for line in reclaim_under_pressure(root, memory=memory):
-                        print("capacity reclaim: %s" % line, file=sys.stderr)
-                in_line = (metrics.get("room") or {}).get("fd") is not None  # its place holds whatever keeps it now, a lock another reads too
-                remaining = (metrics["requested"] + room_seconds if in_line else deadline) - time.monotonic()
+                room, now = metrics.get("room"), time.monotonic()
+                between_looks(root, room, metrics, exc)
+                in_line = bool(room) and room["fd"] is not None  # its place holds whatever keeps it now, a lock another reads too
+                passes = exc.passes or in_line and (exc.wait_kind == "slot" or isinstance(exc, (StateLockBusy, ProbeFailed)))
+                metrics["stuck"] = None if passes else metrics.get("stuck") or now  # what needs a hand gets the short wait from when it shows
+                remaining = (metrics["requested"] + room_seconds if passes else min(metrics["requested"] + room_seconds, metrics["stuck"] + wait_seconds)) - now
                 if exc.kind and not metrics.get("logged"):
                     metrics["logged"] = True
                     log_refusal(exc, wait_seconds)
-                if "token" in metrics or remaining <= 0:
+                if "token" in metrics or remaining <= 0 or exc.wait_kind == "itself":
                     raise
-                print("capacity waiting: %s" % exc, file=sys.stderr)
                 asked = time.monotonic()
                 time.sleep(min(RETRY_SECONDS, remaining))
                 slept = time.monotonic() - asked
@@ -3425,7 +3797,8 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
             telemetry(root, event="result", owner=owner, result=code, **run_estimate(root, command, owner), **(why or {}),
                       lease_lost=int(metrics.get("lost", False)), wait_seconds=round(metrics.get("wait", 0), 3), refused_seconds=round(metrics.get("refused", 0), 3),
                       wait_breakdown=wait_breakdown(metrics, metrics.get('wait', 0)),
-                      hold_seconds=round(time.monotonic() - metrics["start"], 3) if "start" in metrics else 0, **step_use(metrics))
+                      hold_seconds=round(time.monotonic() - metrics["start"], 3) if "start" in metrics else 0,
+                      yielded_seconds=round(metrics.get("yielded", 0), 1), **step_use(metrics))
         except GateError:
             print("capacity telemetry could not be written", file=sys.stderr)
         if metrics["starter"] is not None:
@@ -3582,7 +3955,7 @@ def main(argv=None):
     run_parser.add_argument("--simulator")
     run_parser.add_argument("--max-min", type=float, default=60)
     run_parser.add_argument("--wait-min", type=float,
-                            help="retry admission every 10 seconds for up to this many minutes (default 5, and %d for room; max %d; 0 is immediate)" % (MAX_WAIT_MIN, MAX_WAIT_MIN))
+                            help="retry admission every 10 seconds for up to this many minutes (default 5, and until it starts once it stands in the line for room; max %d; 0 is immediate)" % MAX_WAIT_MIN)
     run_parser.add_argument("--resource", choices=("native", "compute"), default="native",
                             help="compute asserts no native/simulator/shared-service use; reserves a native lane and takes no legacy mutex")
     run_parser.add_argument("--priority", choices=("live", "high", "normal", "low"),
@@ -3603,6 +3976,8 @@ def main(argv=None):
     claim_parser.add_argument("--owner", required=True)
     claim_parser.add_argument("--keep-previous", action="store_true",
                               help="do not shut down this owner's other simulator first")
+    claim_parser.add_argument("--wait-min", type=float, help="stand in the line for up to this many minutes (default: until it has it; 0 is immediate)")
+    claim_parser.add_argument("--priority", choices=list(ROOM_RANK), help="its place in that line; default as for run")
     unclaim_parser = sub.add_parser("release-sim")
     unclaim_parser.add_argument("--udid", required=True)
     unclaim_parser.add_argument("--owner", required=True)
@@ -3751,7 +4126,7 @@ def main(argv=None):
             for line in handoff(root, args.owner, args.keep_workspace) or ["nothing to hand off"]:
                 print(line)
         elif args.action == "claim-sim":
-            claim_sim(root, args.udid, args.owner, args.keep_previous)
+            claim_sim_wait(root, args.udid, args.owner, args.keep_previous, None if args.wait_min is None else args.wait_min * 60, args.priority)
             print("simulator claimed")
         elif args.action == "reclaim-sim":
             print(reclaim_sim(root, args.udid))
