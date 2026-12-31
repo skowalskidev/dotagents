@@ -13,7 +13,7 @@ several transcripts: it counts once. The number is a floor: it reads this machin
 (bin/config_events.py), which holds what a hook refused, not what a program or a sentence in a rule held back.
 
 night() is the nightly step. It takes a guard out of hooks/bash-guards.py on this machine when it was wrong too often since its last
-change, or never right in 90 days, and writes that to state/guards-out.json. Delete the guard's entry there and it runs again: only stops
+change, and writes that to state/guards-out.json. Quiet days say nothing about it: only stops it had count. Delete the guard's entry there and it runs again: only stops
 from then on count against it. What speaks against a guard is read, with a reason, by the nightly run or by two sessions, never by one agent. A
 handler of contracts/bash_guards.json with `hard_stop` (the harm it prevents) is never taken out, by this file or by the runner.
 """
@@ -34,11 +34,10 @@ import config_events  # noqa: E402
 
 ROOT = HERE.parent
 DAY = 86400
-QUARTER = 90 * DAY   # https://sre.google/sre-book/monitoring-distributed-systems/: rarely exercised, less than once a quarter
+QUARTER = 90 * DAY   # how far back stops are read
 FEW = 10             # below this many judged stops a share says nothing: more wrong than right decides
 WRONG_SHARE = 0.1    # https://abseil.io/resources/swe-book/html/ch20.html: under 10% effective false positives
 NIGHT = "nightly"
-READ = 5             # the newest stops somebody must have read before "never right" counts
 
 
 def _json(path):
@@ -167,10 +166,10 @@ def line(got):
             + (f"; not the whole: left out are the chats of other logins on this machine, records of stops there: {got['left_out']}" if got["left_out"] else ""))
 
 
-def _changed(root, part, *first):
-    """When the guard's file last changed, or with `first` when it came."""
-    got = subprocess.run(["git", "-C", str(root), "log", *first, "--format=%ct", "--", part], capture_output=True, text=True).stdout.split()
-    return float(got[-1] if first else got[0]) if got else None
+def _changed(root, part):
+    """When the guard's file last changed."""
+    got = subprocess.run(["git", "-C", str(root), "log", "-1", "--format=%ct", "--", part], capture_output=True, text=True).stdout.strip()
+    return float(got) if got else None
 
 
 def _enough(wrong, marks):
@@ -185,25 +184,19 @@ def leaving(state=ROOT / "state", root=ROOT, now=None):
     out, gone, before = {}, _json(state / "guards-out.json"), _json(state / "guards-taken-out.json")
     some = stops(now - QUARTER, state)
     marks = verdicts(some, state)
-    logs = [config_events.parse_ts(r["ts"]) for r in config_events.query(("hook_block",), 0, state / "config-events")]
     for guard, harm in guards(root).items():
-        came = _changed(root, guard, "--diff-filter=A")
-        if harm or guard in gone or came is None or not logs:
+        changed = None if harm or guard in gone else _changed(root, guard)
+        if changed is None:
             continue
         back = before.get(guard, 0)  # it was out and somebody took it back: what was held against it then is settled
         own = sorted((r for r in some if r["component"] == guard and config_events.parse_ts(r["ts"]) > back), key=lambda r: r["ts"])
-        said, changed = judged(own, state, root), _changed(root, guard)
-        if back and not own:
-            continue
+        said = judged(own, state, root)
         said = {i: verdict if verdict != "wrong" or i in marks else "unknown" for i, verdict in said.items()}  # it ran again, but nobody read it
         bad = lambda rows: [r for r in rows if said[r["id"]] == "wrong"]  # noqa: E731
         now_on = [r for r in own if config_events.parse_ts(r["ts"]) >= changed]
         wrong, right = len(bad(now_on)), sum(said[r["id"]] == "right" for r in now_on)
         if wrong > (WRONG_SHARE * (wrong + right) if wrong + right >= FEW else right) and _enough(bad(now_on), marks):
             out[guard] = f"wrong in {wrong} of {wrong + right} judged stops"
-        elif (now - max(came, min(logs), back) >= QUARTER and "right" not in said.values() and all(said[r["id"]] == "wrong" for r in own[-READ:])
-              and (not own or _enough(bad(own), marks))):
-            out[guard] = f"no right stop in 90 days, {len(own)} stops"
     return out
 
 

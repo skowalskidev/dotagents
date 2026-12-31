@@ -1271,12 +1271,12 @@ def suite_lock(root, extra, host=None):
             job("--clear")
 
 
-def run_suite(root, *extra, timeout, here=False):
+def run_suite(root, *extra, timeout):
     """Run on GitHub, else on suite_host() when there is one; the criteria that host skips or fails run once more and decide; local when no
-    host can be used, or when `here` names this machine (takes_seconds)."""
-    if not here and not github_first(root) and suite_host() is None:
+    host can be used."""
+    if not github_first(root) and suite_host() is None:
         yield_to_priority()  # admission before the lock: a yielding process holds no lock
-    return _suite_under_lock(root, extra, timeout, here)
+    return _suite_under_lock(root, extra, timeout)
 
 
 HOST_GAPS = "agent-config-host-gaps.json"
@@ -1420,11 +1420,11 @@ def run_again(root, ids, verdicts, diagnostics, timeout):
     return ids
 
 
-def _suite_under_lock(root, extra, timeout, here=False):
+def _suite_under_lock(root, extra, timeout):
     """The suite run itself; each part takes the turn of the machine it runs on (suite_lock). The criteria the host handed back last time
     start here at the same moment as the host run, so this machine's share overlaps the host's instead of
     following it (2026-12-12: 5 hand-backs ran here after a 532 s host run, under a Mac load near 180)."""
-    host = None if here else GITHUB if github_first(root) else suite_host()
+    host = GITHUB if github_first(root) else suite_host()
     if not supports_exact_ids(root):
         return legacy_suite(root, host, extra, timeout)
 
@@ -1464,6 +1464,7 @@ def _suite_under_lock(root, extra, timeout, here=False):
     def local(ids, options):
         if asked_github:
             admit_our_machines()
+        note(f"no other machine gave an answer, so this one runs them, one at a time and behind other work: {', '.join(ids)}")
         try:
             result = local_suite(root, *options, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -1816,7 +1817,7 @@ def contract_suite(root, tree, affected=None, again=None):
     load1, cpus = host_load()
     budget = suite_timeout(load1, cpus)
     try:
-        suite = run_suite(root, *extra, timeout=budget, **({"here": True} if again and takes_seconds(root, again) else {}))
+        suite = run_suite(root, *extra, timeout=budget)
     except subprocess.TimeoutExpired:
         load_now, _ = host_load()
         note(f"{what} timed out under load after {budget:g} s (1-min load {load_now:.1f} on "
@@ -2030,18 +2031,6 @@ def may_differ(root, affected, since, base):
         except (AttributeError, ValueError, KeyError, TypeError):
             return None
     return [cid for cid in picked[0] if cid in picked[1]]
-
-
-def takes_seconds(root, ids):
-    """Whether this machine answers these sooner than a runner, which sets up for over a minute first. Not while his sleep order holds it."""
-    took = github_seconds(root)
-    if sum(took.get(cid, QUICK_S) for cid in ids) > QUICK_S / 2:
-        return False
-    try:
-        yield_to_priority(probe=True)
-    except Deferred:
-        return False
-    return True
 
 
 def has_main(root, base):

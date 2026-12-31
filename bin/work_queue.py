@@ -1570,6 +1570,7 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
 PROMPT_BUDGET_S = 5.0
 LOCK_WAIT_S = 45        # longest a typed queue command waits for the lock before it says so (exit 75, retry)
 PR_READ_S = 15          # the deferred reconcile's PR read: one read takes 4-6 s and that job owns 55 s
+PR_LAST_S = 180         # a pass picks by the last answer this young and reads the next one meanwhile: the read took 12 of its 26 s (31 Dec 2026)
 PR_UNREAD = 'fresh project PR read unavailable'
 PR_CACHE_TTL_S = 300    # one gh read per repo per 5 minutes, success or failure, across every hook and check
 
@@ -1681,6 +1682,14 @@ def open_prs(root, timeout=20, fresh=False):
     except OSError:
         pass
     return held['prs'] if held['ok'] else (None if fresh else [])
+
+
+def last_prs(root):
+    """The last good read of the open pull requests, or None when it is older than PR_LAST_S or failed. For a choice whose start reads its own
+    pull request again."""
+    import monitoring_only
+    held = {} if os.environ.get('WORK_QUEUE_PRS') is not None else read_pr_cache(root, monitoring_only.origin_slug(root))
+    return held['prs'] if held.get('ok') and 0 <= time.time() - held.get('at', 0) < PR_LAST_S else None
 
 
 def prs_unread(root):
@@ -4741,6 +4750,8 @@ def prepare_reconcile(args):
         return {'held': str(exc)}
     event_id = getattr(args, 'event_id', None)
     event_key = hashlib.sha256(f'{project}/{args.session}/{event_id}'.encode()).hexdigest() if event_id else None
+    stage = getattr(args, 'stage', lambda name: None)
+    stage('history')
     with alloc.migration_log(kinds=('queue-reconcile', 'queue-started', 'queue-report', 'queue-requeued',
                                     'rebalance-decision'), empty_picks=False) as (history, append):
         previous = {r.get('decision_id') for r in history if event_key and r.get('event_key') == event_key
@@ -4750,6 +4761,7 @@ def prepare_reconcile(args):
             return {'duplicate': True}
         completed = {(r.get('source_id'), r.get('source_generation')) for r in history
                      if r.get('t') == 'queue-report' and r.get('status') == 'done'}
+    stage('quota')
     stop = paused()
     asked = bool(stop) and any(passes_pause(r) and r.get('state', 'queued') in ('queued', 'running')
                                and not r.get('worker') for r in alloc.read_parked())
@@ -4761,6 +4773,7 @@ def prepare_reconcile(args):
     # of a round's 26 s, one after the other.
     machines, ahead = machines_by_name(), ThreadPoolExecutor(3)
     looks = ahead.submit(alloc.live_loads, dict(alloc.read_registry(), machines=list(machines.values()))) if machines else None
+    stage('chats')
     hc_state = worker_liveness.hc_json(['ls'], timeout=10)   # it waits 3 s for a machine that needs its login, so 3 s failed all of 31 Dec's noon
     inventory = hc_state.get('terminals')
     if not isinstance(inventory, list) or not all(isinstance(t, dict) for t in inventory):
@@ -4768,23 +4781,27 @@ def prepare_reconcile(args):
     terms = agent_terminals(inventory=inventory, verify_bindings=True)
     unknown = 'native source bindings unavailable' if any(not isinstance(t.get('labels'), dict) for t in terms) else ''
     if not unknown and 'prs' not in shared:
-        shared['prs'] = ahead.submit(open_prs, root, timeout=PR_READ_S, fresh=True)
+        shared.update(last=last_prs(root), prs=ahead.submit(open_prs, root, timeout=PR_READ_S, fresh=True))
     seen = ahead.submit(read_folders, terms, now_ts())   # who holds which branch, for the holds and the start
     ahead.shutdown(wait=False)
+    stage('asks')
     ledger = obligations._ledger_text(root)
     obligation_rows, _ = obligations.collect(root, ledger, args.session)
-    prs = None if unknown else shared['prs'].result()
+    stage('pull requests')
+    prs = None if unknown else shared['last'] if shared.get('last') is not None and not shared['prs'].done() else shared['prs'].result()
     seen.result()
     # The background reconciler already journals its result. Retain only its actual
     # fresh read for comparison after the queue lock and dispatch have finished.
-    if (prs is not None and hasattr(args, 'check_snapshot') and 'WORK_QUEUE_PRS' not in os.environ):
+    if (prs is not None and prs is not shared.get('last') and hasattr(args, 'check_snapshot') and 'WORK_QUEUE_PRS' not in os.environ):
         args.check_snapshot[:] = prs
     notes = [unknown] if unknown else [PR_UNREAD] if prs is None else []
     rows, workers = alloc.read_parked(), read_workers()   # after the wait: what is written back is as young as can be
+    stage('settle')
     notes += bind_live_owners(rows, terms, now_ts())
     if not stop and not shared.get('settled'):
         rows, settled = settle_rows(rows, root, hc_state, prs, {str(o['id']): o for o in obligation_rows}, now_ts())
         shared['settled'] = True
+        stage('restart')
         rows, restarts = restart_from_lost_machines(rows, root, hc_state, prs, terms, now_ts())
         notes += settled + restarts
         write(rows)   # every return below keeps what this pass settled
@@ -4842,8 +4859,11 @@ def prepare_reconcile(args):
         for sid, ids in prior_ids.items():
             prior, _ = obligations.collect(root, ledger, sid)
             obligation_rows.extend(o for o in prior if str(o['id']) in ids)
+        stage('holds')
         shared['waits'] = hold_waiting(view, root, prs or [], shared.get('waits'))
+        stage('sources')
         eligible, added = discover_event_work(view, root, project, boundary, prs, obligation_rows, terms, now_ts(), completed, notes, shared['waits'])
+        stage('leads')
         ask_leads(view, [r for r in eligible if r.get('decision_id') not in probes], root, prs or [], shared)
     rows.extend(view[len(rows):])  # discovery only appends new rows to the projected view
     resume = next((r for r in pending if r.get('decision_id') in probes and
@@ -4860,6 +4880,7 @@ def prepare_reconcile(args):
         if not machines:
             write(rows)
             return {'added': added, 'held': 'no registered machine'}
+        stage('pick')
         chosen, reason, rows, workers = take_next(rows, workers, next(iter(machines)), machines=machines, candidates=eligible,
                                                   hold=False if stop else None, looks=looks)   # quota_hold passed above
         if not chosen:
@@ -4884,6 +4905,7 @@ def reconcile_event(args):
     if not claim:
         return decision
     asked = now_ts()
+    getattr(args, 'stage', lambda name: None)('start')
     getattr(args, 'renew', lambda seconds: None)(START_S)
     with redirect_stdout(io.StringIO()) as output:
         path = ('clock' if os.environ.get('AGENT_FLEET_CLOCK_EVENT') == '1' else
@@ -4895,8 +4917,10 @@ def reconcile_event(args):
             'worker': actual.get('worker'), 'machine': actual.get('to')}
 
 
-PASS_S, START_S = 55, 90   # for one row's reads, and then for its start: a pass took 33 to 45 s before it claimed a row and a start 44 to 51 s,
-GO_ON_S = 180              # so one limit of 55 s cut the starts (31 Dec 2026). No further row after this; machine_allocator.PASS_LIMIT_S ends a hang
+# For one row's reads, and then for its start: before it claimed a row a pass took 26 s on a calm Mac and over 55 at a load of 100, where the
+# limit of 55 s cut 38 of the 97 passes that got the queue between 15:00 and 17:11 on 31 Dec 2026; a start took 44 to 51 s. No further row after GO_ON_S; the three
+# together stay under machine_allocator.PASS_LIMIT_S, which ends a hang.
+PASS_S, START_S, GO_ON_S = 90, 90, 150
 
 
 class ReconcileDeadline(BaseException):
@@ -4913,8 +4937,17 @@ def cmd_reconcile(args):
     sleep_pending = False
     previous = signal.signal(signal.SIGALRM, deadline)
     args.renew = lambda seconds: signal.setitimer(signal.ITIMER_REAL, seconds)
+    stages = []   # [name, seconds, processor seconds of it and what it started]; the last one is where a cut pass stood
+    def stage(name, at=[None]):
+        clock = (time.monotonic(), sum(os.times()[:4]))
+        if at[0]:
+            stages[-1][1:] = [round(now - then, 1) for now, then in zip(clock, at[0])]
+        stages.append([name, 0, 0])
+        at[0] = clock
+    args.stage = stage
     try:
         args.renew(PASS_S)
+        stage('begin')
         if getattr(args, 'drain_capacity', False):
             alloc.recover_sleep_references()
             data = alloc.read_registry()
@@ -4952,15 +4985,19 @@ def cmd_reconcile(args):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+        stage('end')
     if getattr(args, 'drain_capacity', False):
         if sleep_pending:
             result.update(retryable=True, sleep_handover='pending; see native census and retained owners')
         result.update(passes=passes, launched_count=sum(bool(r.get('launched')) for r in passes))
     journal = [dict(t='queue-reconcile-result', at=alloc.now(), event_id=args.event_id, session=args.session,
-                    elapsed_s=round(time.monotonic() - started_at, 2), **result)]
+                    elapsed_s=round(time.monotonic() - started_at, 2), stages=stages[:-1], **result)]
     if passes and result.get('held'):  # the last pass repeats the result's own reason, 20 KB on a full queue
         journal[0]['passes'] = [{k: v for k, v in p.items() if k != 'held' or v != result['held']} for p in passes]
     try:
+        read = args.pass_facts.get('prs')   # it ran on while the pass went by the last answer; the next pass goes by this one
+        if read and not args.check_snapshot and 'WORK_QUEUE_PRS' not in os.environ:
+            args.check_snapshot[:] = read.result() or []
         observation = check_window(args.check_snapshot)
         if observation:
             for head in write_once(observation.pop('heads'), observation['at'][:10]):

@@ -343,14 +343,24 @@ def test_a_branch_that_passed_before_main_moved_runs_only_the_difference():
         check(mod.may_differ(str(second), ["b.txt"], since, "origin/main") is None, "a suite that cannot say was believed")
 
 
-def test_seconds_of_checks_run_here_and_minutes_at_github():
-    with tempfile.TemporaryDirectory() as tmp, patch.object(mod, "yield_to_priority") as asked:
-        root = str(Repo(tmp).config)
-        with patch.object(mod, "github_seconds", return_value={"quick": 9, "slow": 90}):
-            check([mod.takes_seconds(root, ids) for ids in (["quick"], ["slow"], ["quick", "slow"], ["never-measured"])] == [True, False, False, False],
-                  "which runs count as seconds")
-            asked.side_effect = mod.TurnFirst("his sleep order")
-            check(not mod.takes_seconds(root, ["quick"]), "it ran here under his sleep order")
+def test_a_second_round_runs_where_the_first_did_and_here_only_when_nobody_answers():
+    """31 Dec 2026: ten criteria of a second round, seconds on a runner, took minutes on the machine its owner worked at."""
+    for answers, want in ((("github",), ["github"]), (("box",), ["github", "box"]), ((), ["github", "box", "here"])):
+        ran, green = [], subprocess.CompletedProcess([], 0, "PASS  quick\n", "")
+
+        def local(root, *options, timeout):
+            if "--selection-json" in options:
+                return subprocess.CompletedProcess([], 0, json.dumps({"catalog": ["quick", "other"], "selected": ["quick"]}), "")
+            return ran.append("here") or green
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(mod, "github_first", return_value=True), patch.object(mod, "suite_host", return_value="box"), \
+                patch.object(mod, "suite_order", return_value=["box"]), patch.object(mod, "github_seconds", return_value={"quick": 3}), \
+                patch.object(mod, "supports_exact_ids", return_value=True), patch.object(mod, "local_suite", local), \
+                patch.object(mod, "remote_suite", lambda root, where, *_: ran.append(where) or (green if where in answers else None)), \
+                patch.object(mod, "admit_our_machines"), patch.object(mod, "record_reference_scope"), patch.object(mod, "yield_to_priority"), \
+                patch.dict(os.environ, AGENT_LAND_SUITE_HOST="", AGENT_LAND_PRELAND=""), contextlib.redirect_stderr(io.StringIO()) as said:
+            mod.contract_suite(str(Repo(tmp).config), "a" * 40, affected=["a.txt"], again=["quick"])
+        check(ran == want and ("this one runs them, one at a time" in said.getvalue()) == ("here" in want), f"{answers}: {ran} {said.getvalue()}")
 
 
 def test_a_fetch_beside_another_landings_fetch_is_tried_again():
@@ -2321,7 +2331,7 @@ def test_a_yielding_process_holds_no_lock():
         mod.subprocess.run = real
     check(calls == [0], f"yield: background-wait ran with a lock held or not at all: {calls}")
     source = SCRIPT.read_text()
-    for before, lock in (("yield_to_priority()  # admission before the lock: a yielding", "_suite_under_lock(root, extra, timeout, here)\n"),
+    for before, lock in (("yield_to_priority()  # admission before the lock: a yielding", "_suite_under_lock(root, extra, timeout)\n"),
                          ("yield_to_priority()  # admission before the lock\n", "POST_LOCK), lock_wait"),
                          ("yield_to_priority()  # admission before the landing lock", "LOCK), args.lock_wait, owner)")):
         check(before in source and source.index(before) < source.index(lock),
@@ -3492,7 +3502,7 @@ def main():
     tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_an_undo_that_waited_behind_a_landing_leaves_main_to_the_next_run,
              test_a_main_that_has_passed_whole_settles_every_landing_in_it,
              test_an_undo_takes_only_the_red_branch_of_a_landing,
-             test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_that_rechecks_waits_for_no_other_suite, test_the_queues_landing_waits_for_no_check_and_one_by_hand_does, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_check_side_by_side_and_the_later_runs_only_what_both_can_break, test_two_green_branches_that_break_together_do_not_both_land, test_a_main_that_moves_every_time_does_not_keep_a_landing_out, test_a_branch_that_passed_before_main_moved_runs_only_the_difference, test_seconds_of_checks_run_here_and_minutes_at_github, test_a_fetch_beside_another_landings_fetch_is_tried_again, test_a_run_that_waits_for_our_own_runs_is_not_given_up, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_an_undo_reads_main_as_it_stands_now_first, test_an_undo_needs_a_verdict_on_a_main_that_stands_still, test_a_landing_waits_for_the_slow_criteria_on_github_and_not_on_a_machine_of_ours, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
+             test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_that_rechecks_waits_for_no_other_suite, test_the_queues_landing_waits_for_no_check_and_one_by_hand_does, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_check_side_by_side_and_the_later_runs_only_what_both_can_break, test_two_green_branches_that_break_together_do_not_both_land, test_a_main_that_moves_every_time_does_not_keep_a_landing_out, test_a_branch_that_passed_before_main_moved_runs_only_the_difference, test_a_second_round_runs_where_the_first_did_and_here_only_when_nobody_answers, test_a_fetch_beside_another_landings_fetch_is_tried_again, test_a_run_that_waits_for_our_own_runs_is_not_given_up, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_an_undo_reads_main_as_it_stands_now_first, test_an_undo_needs_a_verdict_on_a_main_that_stands_still, test_a_landing_waits_for_the_slow_criteria_on_github_and_not_on_a_machine_of_ours, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
              test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_the_follow_up_of_a_landing_outlives_its_worktree, test_a_red_criterion_names_its_failed_case_wherever_the_test_printed_it, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_a_scope_that_holds_everything_names_each_criterion,

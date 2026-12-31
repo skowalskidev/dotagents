@@ -965,6 +965,10 @@ def run():
                 import item_sync
                 item_sync.poke(hourly=True)
             with contextlib.suppress(Exception):
+                import record_sync
+                for root in record_sync.shared():
+                    record_sync.poke(root)
+            with contextlib.suppress(Exception):
                 import config_db
                 config_db.report_traffic()
                 config_db.poke()
