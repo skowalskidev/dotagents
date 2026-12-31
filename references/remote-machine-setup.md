@@ -133,6 +133,7 @@ DO run the setup in this order: a person's part comes once, the owner's (step 1)
    `python3 ~/.agents/bin/machine_onboard.py setup <name> --profile <profile> --repo <the project's folder here> [--off-limits "<what others run there>"]`
    It brings this config with its links, what the machine may know of us (that side's names alone, never another's), Herdr with its start entry, the programs and browsers in
    the versions the project pins, and the skill packs. It says each part's time, goes on when one fails, and ends with what is left. Nothing of it is done by hand.
+   Measured from an empty home on the Mac mini (31 Dec 2026, two rounds): 2 to 3 minutes here, 1 to 5 in step 6, under one when all is there.
 4. **Linux, the one root script:** open a terminal tab with the preflight's checksum-pinned `Simon's line` and leave its password prompt for him.
    It pins the home copy; a box whose clone differs stops before any sudo. It joins Tailscale: open its approval page yourself, and
    set **Disable key expiry** for that machine through a capable API or the signed-in admin page.
