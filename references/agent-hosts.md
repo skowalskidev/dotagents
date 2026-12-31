@@ -422,7 +422,8 @@ starts with the app on his Mac and at boot or login elsewhere (`references/remot
 2. **With a status:** Claude Code asks its terminal once whether it may show one, and gives up after some seconds. The launcher waits until Herdr
    answers at once, 60 s at most, and chats start 5 s apart. A chat without a status is in no list; `session_rotate.py rotate <address>` repairs it.
 3. **At work:** a lead or a worker with something open returns with one line: the turn that was cut, its helpers, background commands, terminals
-   and next wake-up. One that rested rests again, and his own chats wait for him. The crons and the five-minute observer come back with their chat.
+   and next wake-up. One that rested rests again, and his own chats wait for him. The crons and the five-minute observer come back with their chat;
+   after a landing the observer starts itself again in place, with the new code.
    `Resume this conversation?` never came in three tries (325k to 364k tokens, away 2 to 180 h); a chat that shows it is named, never answered.
 4. **The rest once:** the first chat after a start of Herdr starts a pass of five minutes. It logs in again to each machine whose login Herdr gave
    up on, and starts a lead that ended without `--keep`, from its page. One that somebody closed or ended stays closed.

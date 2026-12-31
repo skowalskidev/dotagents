@@ -33,6 +33,7 @@ SCHEDULED_TASKS_NOW (ISO local time) overrides the clock for tests.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -731,6 +732,16 @@ def keep_relaying(alive):
             time.sleep(30)  # the five-minute reading goes on meanwhile
 
 
+def newer_code(since):
+    """A file this program runs has changed after `since`, and is no longer being written."""
+    here, changed = Path(__file__).parent, []
+    for path in {getattr(m,'__file__',None) for m in list(sys.modules.values())}:
+        if path and Path(path).parent==here:
+            with contextlib.suppress(OSError):  # away for a moment while a landing writes it
+                changed.append(Path(path).stat().st_mtime)
+    return since < max(changed,default=0) < time.time()-10
+
+
 def fleet_command(cmd, root, sid):
     import machine_allocator as alloc
     import prompt_hook
@@ -802,7 +813,7 @@ def fleet_command(cmd, root, sid):
             except (OSError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError) as exc:
                 print(json.dumps(dict(part=part,result='unknown',reason=type(exc).__name__)),flush=True)
         return 0
-    fd = prompt_hook._locked(directory.parent/'observation-run.lock')
+    began, fd = time.time(), prompt_hook._locked(directory.parent/'observation-run.lock')
     if fd is None:
         return 0
     state.update(started=True,epoch=time.time(),lease_s=2*state['interval_s']+state['grace_s'])
@@ -819,7 +830,7 @@ def fleet_command(cmd, root, sid):
             # Herdr kills this non-outliving child on parent exit. Check again in the bounded
             # sampler subprocess before every native read; an unavailable metadata read is
             # unknown for that tick, not a reason to leave a still-live owner blind forever.
-            return subscribed()
+            return subscribed() and not newer_code(began)
         def wait_or_event(delay):
             events = directory/'observation-events'
             pending = [p for p in events.glob('*') if re.fullmatch(r'[0-9a-f]{64}',p.name)][:128]
@@ -830,14 +841,22 @@ def fleet_command(cmd, root, sid):
                 return
             if select.select([wake],[],[],delay)[0]:
                 os.read(wake,4096)
-        threading.Thread(target=keep_relaying,args=(alive,),daemon=True).start()
+        over = threading.Event()
+        relay = threading.Thread(target=keep_relaying,args=(lambda: subscribed() and not over.is_set(),),daemon=True)
+        relay.start()
         try:
             scheduled_slots(state['epoch'],state['interval_s'],alive,
                             lambda due: fleet_tick(root,sid,state,due), sleep=wait_or_event)
+            again = subscribed()  # it only stopped for the code that landed meanwhile
+            if again:
+                over.set()
+                relay.join(330)  # what it hands over now goes out first
         finally:
             os.close(wake)
     finally:
         os.close(fd)
+    if again:
+        os.execv(sys.executable,[sys.executable,*sys.argv])
     return 0
 
 
