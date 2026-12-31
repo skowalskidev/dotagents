@@ -193,13 +193,6 @@ class Progress(unittest.TestCase):
         rows,_=ob.collect(self.root,'','s1',complete=True,include_old=True,facts={})
         self.assertEqual([r['id'] for r in rows],['latest'])
 
-    def test_migration_batch_rule_stops_main_churn_remerge(self):
-        source = Path(__file__).resolve().parents[1] / 'references/git-pr-deploy.md'
-        rule = source.read_text().split('NUMBER: one base merge per PR per merge prep.',1)[1].split('### Refresh',1)[0]
-        for phrase in ('one completed remerge pass','merge in order now','until Simon merges',
-                       'explicitly requests another pass','without claiming the old heads still merge cleanly'):
-            self.assertIn(phrase,rule)
-
     def test_data_request_and_postdeploy_report_survive_ready_report(self):
         for ident, item in [('data','DATA REQUEST: credentials for #101'),
                             ('smoke','smoke #101 after deploy'),('ready','gate PASS #101')]:

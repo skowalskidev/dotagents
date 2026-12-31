@@ -2230,7 +2230,9 @@ class TableContent(unittest.TestCase):
     def test_a_conflict_with_main_never_makes_a_proven_change_not_ready(self):
         behind = dict(mergeable='CONFLICTING', mergeStateStatus='DIRTY', headRefOid='abc1234ef')
         asked = '**Merge it now?**<br>‘merge #2820’: goes live once its checks pass'
+        unrun = dict(behind, commits=dict(nodes=[]))  # no check ran at GitHub: only a proof at exactly this head asks him
         for state, left in ((behind, asked), (dict(behind, mergeable='MERGEABLE', mergeStateStatus='BEHIND'), asked),
+                            (unrun, asked), (dict(unrun, headRefOid='fff'), 'newest version not proven yet'),
                             (dict(headRefOid='abc1234ef'), asked),
                             (dict(behind, isDraft=True), 'draft'), (dict(behind, headRefOid='fff'), 'newest version not proven yet'),
                             (dict(headRefOid='abc1234ef', reviewDecision='CHANGES_REQUESTED'), 'changes requested')):
