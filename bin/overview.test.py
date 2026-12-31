@@ -108,6 +108,9 @@ class Groups(unittest.TestCase):
                 (half(2, a=3), half(1, a=3), newest, "", "Pictures and video of the newest version."),
                 (half(2, a=3), half(), newest, "video", "Pictures of the newest version, no video."),
                 (half(2, a=5), half(1, b=4), newest, "pictures and video", f"Old pictures and video {old}."),
+                ({**half(2, a=0), "moved": 2}, {**half(1, a=0), "moved": 1}, None, "", "Pictures and video older than today's app (2 screens changed on main)."),
+                ({**half(2, a=0), "moved": 0}, {**half(1, a=3), "moved": 1}, newest, "", "Pictures of the newest version, video older than today's app (1 screen changed on main)."),
+                ({**half(2, a=5), "moved": 2}, {**half(1, a=0), "moved": None}, newest, "pictures", f"Video of the newest version, old pictures {old}."),
                 (half(2, a=5), half(), None, "video", "Pictures of the newest version, no video."),
                 (half(2, a=9, b=4), half(1, b=0), newest, "pictures", f"Video of the newest version, old pictures {old}."),
                 (half(2), half(), None, "pictures and video", "Pictures that name no version, no video."), (half(), half(), None, "pictures and video", "No pictures or video.")):
@@ -250,6 +253,29 @@ class Screens(unittest.TestCase):
         self.assertEqual(got[1], {"files": ["web/a.tsx"], "count": 1, "newest": {"commit": self.OWN[2], "behind": 2, "at": at(0), "file": "web/a.tsx"},
                                   "pictures": {"found": 1, "commits": {"bbbbbbb": 3}}, "video": {"found": 1, "commits": {"ccccccc": 2}}})
         self.assertEqual(len(asked), 3, "two pages of files, one question for the changes")
+
+    def test_screens_that_main_changed_since_the_picture_are_counted(self):
+        with tempfile.TemporaryDirectory() as home:
+            git = lambda *args: subprocess.run(["git", "-C", home, "-c", "user.name=t", "-c", "user.email=t@t.invalid", *args], capture_output=True, text=True, check=True).stdout.strip()  # noqa: E731
+            def change(*names):
+                for name in names:
+                    Path(home, name).write_text(str(os.urandom(4)))
+                git("add", ".")
+                git("commit", "-qm", "x")
+                return git("rev-parse", "HEAD")
+            git("init", "-qb", "main")
+            change("a.tsx", "b.tsx")
+            git("checkout", "-qb", "ours")
+            shown = change("a.tsx")
+            git("checkout", "-q", "main")
+            git("update-ref", "refs/remotes/origin/HEAD", change("c.tsx"))
+            self.assertEqual(ov.moved_on_main(home, shown[:9], ["a.tsx", "b.tsx"]), 0, "main changed another screen")
+            git("update-ref", "refs/remotes/origin/HEAD", change("b.tsx", "é.tsx"))
+            self.assertEqual(ov.moved_on_main(home, shown[:9], ["a.tsx", "b.tsx", "é.tsx"]), 2)
+            git("checkout", "-q", "ours")
+            git("merge", "-qm", "m", "main")
+            self.assertEqual(ov.moved_on_main(home, shown, ["b.tsx"]), 1, "a merge of main makes no new picture")
+            self.assertIsNone(ov.moved_on_main(home, "f" * 40, ["b.tsx"]), "a commit that is not here")
 
     def test_nothing_more_is_asked_for_the_head_or_without_a_screen(self):
         named = {"pictures": [["eeeeeee"], []], "video": [["eeeeeee"], []]}

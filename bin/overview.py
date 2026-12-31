@@ -12,7 +12,8 @@ which choice is his, which to close. No chat is opened and nobody writes a state
 
 Inside a group: what buyers pay for, then what members see, then our own tools (`--rank`). A time in it is a lead's guess, and says so.
 One that changes a screen says whether its pictures and video show the newest version of that screen, and stands under Merge only when
-both do. An order of his stands either way. Which files are screens: SCREEN, or `screens` (one pattern) in the project's registry entry.
+both do. When main changed one of its screens since, they are called older than today's app: that is told and holds nothing up, new ones come
+once, after his merge word. An order of his stands either way. Which files are screens: SCREEN, or `screens` (one pattern) in the project's registry entry.
 
 Facts: `config.pr` (what GitHub said) and `config.fact` (what he typed, the answers, our questions, picks), supabase/migrations/0016_facts.sql.
 In a folder of a work profile: the pull requests of that profile alone. Anywhere else: those of every profile set up on this machine.
@@ -100,7 +101,15 @@ def screen_rule(repo):
     return lambda path: rule.search(path) and not native_reach.NO_SCREEN.search(path) and not NO_SCREEN.search(path)
 
 
-def screens_of(route, repo, prs):
+def moved_on_main(root, commit, files):
+    """How many of these files the default branch changed since it and `commit` parted; None when git here can't say."""
+    git = lambda *args: subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=20)  # noqa: E731
+    base = git("merge-base", commit, "origin/HEAD").stdout.strip()
+    got = git("diff", "--name-only", "--no-renames", "-z", base, "origin/HEAD") if base else None
+    return len(set(files) & set(got.stdout.split("\0"))) if got and not got.returncode else None
+
+
+def screens_of(route, repo, prs, root=None):
     """{number: the raw facts its pictures are judged by}, for those that change a screen. `behind` counts the commits after one, 0 is the head.
 
     Asked for all of them together, never one by one: files and commits (100 a page), then the newest change of each screen file. GitHub knows no
@@ -126,6 +135,9 @@ def screens_of(route, repo, prs):
         if files[n]:
             out[n] = {"files": files[n][:12], "count": len(files[n]), "newest": None, **{
                 half: {"found": shot["found"], "commits": next(filter(None, map(ours, shot["names"])), {})} for half, shot in p["shots"].items()}}
+            for half in ("pictures", "video"):
+                if root and (named := out[n][half]["commits"]) and out[n][half]["found"]:
+                    out[n][half]["moved"] = moved_on_main(root, min(named, key=named.get), files[n])
     older = [n for n, s in out.items() if any(s[half]["found"] and s[half]["commits"] and min(s[half]["commits"].values()) for half in ("pictures", "video"))]
     changes_of = lambda n: " ".join(f"f{i}:history(first:20,path:{json.dumps(path)}){{nodes{{oid committedDate parents(first:2){{totalCount}}}}}}"  # noqa: E731
                                     for i, path in enumerate(files[n]))
@@ -180,7 +192,7 @@ def send_prs(root, held):
         raise ValueError("GitHub gave no complete list")
     profile, project = db.profile_here(root), held["repo"].lower()
     route = guarded_rollback.github(root, "github.read")
-    screens = screens_of(route, held["repo"], held["prs"])
+    screens = screens_of(route, held["repo"], held["prs"], root)
     stamp = lambda at: dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()  # noqa: E731
     said = put(profile, project, rows_of(held["prs"], stamp(held["read_at"]), profile, screens), whole=True)
     gone = []
@@ -308,16 +320,19 @@ def shown(data, now):
     newest, is_ = screens["newest"], {}
     for half in ("pictures", "video"):
         found, at = screens[half]["found"], screens[half]["commits"].values()
-        is_[half] = "none" if not found else "unnamed" if not at else "new" if not min(at) or not newest or min(at) <= newest["behind"] else "old"
+        is_[half] = "none" if not found else "unnamed" if not at else "old" if min(at) and newest and min(at) > newest["behind"] else "passed" if screens[half].get("moved") else "new"
     words = []
-    for state, form in (("new", "{} of the newest version"), ("old", "old {}"), ("unnamed", "{} that name no version"), ("none", "no {}")):
+    for state, form in (("new", "{} of the newest version"), ("passed", "{} older than today's app"), ("old", "old {}"), ("unnamed", "{} that name no version"), ("none", "no {}")):
         some = [half for half in is_ if is_[half] == state]
         if some:
             words.append(form.format((" or " if state == "none" else " and ").join(some)))
             if state == "old":
                 words[-1] += f" ({next(kind for rule, kind in KINDS if re.search(rule, newest['file']))} changed after, {clock(when(newest['at']), now)})"
+            if state == "passed":
+                many = max(screens[half]["moved"] for half in some)
+                words[-1] += f" ({many} screen{'s' if many > 1 else ''} changed on main)"
     text = ", ".join(words)
-    left = " and ".join(half for half in is_ if is_[half] != "new")
+    left = " and ".join(half for half in is_ if is_[half] not in ("new", "passed"))
     return stop(text[0].upper() + text[1:]), left and f"{left} of the newest version"
 
 
