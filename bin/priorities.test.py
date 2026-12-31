@@ -239,7 +239,7 @@ class Reads(unittest.TestCase):
 
     def test_reading_the_list_makes_no_folder_and_without_one_nothing_waits(self):
         """31 Dec 2026: a look at the list made the folder of the asks in the machine's live state, from a test too."""
-        with mock.patch.object(pr.overview, "profiles_for", return_value=["own"]), mock.patch.object(pr.db, "login_for"), mock.patch.object(pr.db, "if_changed", return_value=[row("#12")]):
+        with mock.patch.object(pr.overview, "profiles_for", return_value=["own"]), mock.patch.object(pr.db, "login_for"), mock.patch.object(pr.db, "if_changed", return_value=[[1], row("#12")]):
             self.assertEqual(([r["asks"] for r in pr.read(".")], self.state.exists()), ([0], False))
 
     def test_he_never_sees_our_id_of_his_words(self):

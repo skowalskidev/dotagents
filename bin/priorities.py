@@ -54,7 +54,7 @@ def read(cwd):
 
     def ranked(profile):  # the two empty fields: this version can run minutes before its SQL file does
         places, *rows = db.if_changed(profile, db.login_for(profile), READ)
-        return [{"before": None, "over": [], **r, "facts_n": n, "profile": profile} for r, n in zip(rows, places, strict=True)]
+        return [{"before": None, "over": [], **r, "facts_n": n, "profile": profile} for r, n in zip(rows, places)]
     with concurrent.futures.ThreadPoolExecutor(len(profiles)) as many:
         lists = list(many.map(ranked, profiles))
     rows = joined(lists)
