@@ -1037,6 +1037,13 @@ exit 0
     told = [json.loads(l) for l in (tmp / "orchestrator-log.jsonl").read_text().splitlines() if '"docker-images"' in l]
     check("each cleanup says how many images went and which came back within 7 days",
           [(r["removed"], r["back"]) for r in told[-2:]] == [(2, 0), (0, 1)] and told[-1]["names"] == ["supabase/postgres:17.1"], told)
+    later = time.time() + 86400
+    (rstate / "docker.stamp").touch()
+    os.utime(rstate / "docker.stamp", (later, later))
+    image_run(stamp=True)
+    held = json.loads((rstate / "log.jsonl").read_text().splitlines()[-1])["docker"]
+    check("a stamp in the future holds every part, a finished stack's volume too", held["skipped"].startswith("on hold until")
+          and not any(w in docker_log.read_text() for w in ("prune", " rm ")), (held, docker_log.read_text()))
     noted.write_text(json.dumps({f"sha256:{i}": time.time() - week - 3600 for i in old_ids}))
     (rstate / "docker.stamp").unlink(missing_ok=True)
     docker_log.write_text("")

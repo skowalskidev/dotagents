@@ -531,6 +531,9 @@ are denied in every repo, whatever key file they name.
 DON'T call OpenAI or Gemini from the shell; the guard denies it in every repo. A repo's own billable
 test harness Simon asked to run uses the repo's path, not pal.
 
+DO give a project's own developer key (a test project of the provider, never production) a local route of its own, `gated`, and start the
+project's own program with it: `connector_registry.py run <provider> <route> -- <the project's command>`. Each run bills, so each needs his yes.
+
 DO declare `pal` as ONE shared-account route in the work root's `pal.json` (`kind: mcp-stdio` with its
 `mcp` command, `secret.path` `~/dev/tools/pal-mcp-server/.env`, which holds one work Gemini key). Claude
 loads `pal` from user scope in `~/.claude.json`; the Codex launch registers it from this route, enabled
@@ -564,6 +567,18 @@ TEST: `resolve <provider>` lists both the local and the vault route with their k
 `run` output and transcript carry no value.
 
 ## Secret homes (never committed, never in `~/.agents`)
+
+**What Simon gave once stays given** (31 Dec 2026: "I don't want to have to recreate that all the time"). A key, a login or a permission of
+his is no leftover: a test stops using it and never removes it, and no clean-up touches it. A key gets its home outside every checkout and a
+route at the same time, so every agent finds it by `resolve` and hands it to a program with `run`, with no copy in a worktree:
+
+- He pastes it once, into `bin/set_secret.py`: that refuses a worktree, saves a doubled paste once and asks when the key ends. Give several
+  as one block; `set_secret.py --missing` in the project's folder asks for all this machine lacks (a route's `secret.prefix` is the public start
+  of the value). Before you ask him for any key: `resolve` it, and look in the Vault by name.
+- The daily check tells him a week before the first login or key ends, with all that end within 30 days, and at once when a key is gone
+  from its file (`bin/login_ends.py`).
+- Unchanged: a paid run needs his yes each time, a production key never goes onto a worker machine, and a key made for one confirmed
+  production write is still removed after it (the row below).
 
 DO keep work runtime secrets in AWS Secrets Manager, loaded by `apps/api` `dogfood()` at startup;
 DON'T hand-add them to a per-worktree `.env`. Every other key is a `chmod 600` file outside every repo

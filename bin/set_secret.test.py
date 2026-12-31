@@ -135,6 +135,62 @@ class SecretHandoff(unittest.TestCase):
         self.assertEqual(ran[0][:-1],[*route[:-1],'-tt','agents@mini'])
         self.assertEqual(ran[0][-1],"python3 ~/.agents/bin/set_secret.py '~/work/shop/.env' PUBLIC pk_test_ PRIVATE sk_test_")
 
+    def test_a_worktree_is_no_home_for_a_key(self):
+        """29 Dec 2026: a test key stood in one, went with it, and its owner had to make another."""
+        main=self.root/'main';main.mkdir()
+        git=lambda *words:subprocess.run(['git','-C',str(main),'-c','user.name=t','-c','user.email=t@t',*words],check=True,capture_output=True)
+        git('init','-q');(main/'.gitignore').write_text('.env.local\n');git('add','.');git('commit','-qm','one')
+        git('worktree','add','-q',str(self.root/'side'))
+        self.assertEqual(self.call(path=main/'.env.local')[0],0)
+        rc,_,said=self.call(path=self.root/'side'/'.env.local')
+        self.assertEqual(rc,1)
+        self.assertIn('~/.config/<project>/<name>.env',said)
+        self.assertFalse((self.root/'side'/'.env.local').exists())
+
+    def test_a_key_is_given_once_and_asked_for_before_it_ends(self):
+        """31 Dec 2026: one key was made twice, pasted twice over, and no agent found it: 0 of 16 keys had an end on record."""
+        import json
+        import connector_registry as registry
+        import login_ends
+        roots=self.root/'roots';roots.mkdir();home=self.root/'kept'/'dev.env';home.parent.mkdir()
+        (roots/'index.json').write_text(json.dumps({'boundary':'work','match':['YourOrg/']}))
+        route=lambda name,**more:{'id':name,'name':name,'kind':'api','serves':['shop'],'auth':{'how':'a key','steps':['Make it there']},**more}
+        (roots/'maps.json').write_text(json.dumps({'provider':'maps','capabilities':['maps.read'],'routes':[
+            route('dev',secret={'path':str(home),'var':'MAPS_KEY','prefix':'maps_test_'}),
+            route('other',secret={'path':str(self.root/'none.json')}),
+            route('write',secret={'path':str(self.root/'none.env'),'var':'W','prefix':'w_'},enabledOnDemand=True)]}))
+        identity={'connectorRoots':{'work':str(roots)}}
+        def sitting(pasted,ends):
+            said=io.StringIO()
+            with patch.object(registry,'read_identity',return_value=identity),patch.object(registry,'session_boundary',return_value='work'),\
+                    patch.object(secret,'read_secret',side_effect=pasted) as asked,patch('builtins.input',return_value=ends),\
+                    contextlib.redirect_stdout(said),contextlib.redirect_stderr(said):
+                self.assertEqual(secret.main(['--missing']),0)
+            return asked.call_count,said.getvalue()
+        def ends():
+            with patch.object(registry,'read_identity',return_value=identity):
+                return [(r['what'],r['ends'],r.get('now')) for r in login_ends.service_keys()]
+        self.assertEqual(ends(),[],'a key that never stood here is no news')
+        asked,said=sitting(['maps_test_abc'*2],'2999-03-31')
+        self.assertEqual(asked,1)
+        self.assertIn('once: it was pasted more than once',said)
+        self.assertIn('maps/other: Make it there',said)
+        self.assertNotIn('maps/write',said)
+        self.assertEqual(home.read_text(),'MAPS_KEY=maps_test_abc\n')
+        self.assertEqual(ends(),[('key maps/dev','2999-03-31T00:00:00Z',None)])
+        with patch.object(registry,'session_profile',return_value=('work','work')):
+            registry.record('maps','dev','ok',str(self.root),remote='YourOrg/shop',identity=identity)
+        self.assertEqual(ends(),[('key maps/dev','2999-03-31T00:00:00Z',None)],'the next success forgot the end')
+        self.assertEqual(sitting([],'')[0],0,'what is there is never asked for again')
+        home.unlink()
+        self.assertTrue(ends()[0][2].startswith('gone from '))
+        sitting(['maps_test_def'],'')
+        self.assertEqual(ends(),[],'the new key has no end, the old one stayed on record')
+
+    def test_only_a_whole_value_given_over_and_over_counts_as_one(self):
+        for value,one in (('sk-ab'*2,'sk-ab'),('sk-ab'*3,'sk-ab'),('sk-abab','sk-abab'),('sk-','sk-'),('sk-sk-','sk-sk-'),('','')):
+            self.assertEqual(secret.once(value,'sk-'),one,value)
+
     def test_native_hidden_prompt_never_echoes_typed_value(self):
         pid,fd=pty.fork()
         if pid==0:

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Every login of this machine that ends by itself, with its date, so that a person renews all that end soon in one sitting.
 
-  login_ends.py list [--json]   what ends and when: each Claude Code login, this machine's keys to the tailnet and to the config database
+  login_ends.py list [--json]   what ends and when: each Claude Code login, this machine's keys to the tailnet and to the config database,
+                                and each service key of the connector registry whose end is known or that is gone from its file
 
 A Claude Code login ends on its day however much it is used ("Using Claude Code doesn't extend the login",
 https://code.claude.com/docs/en/authentication#check-when-a-stored-login-ends); the page names no length, ours of December 2026 last about four weeks.
-A login that renews itself while it is used (Codex) and one without an end (`gh`, a service's API key) are not here.
+A login that renews itself while it is used (Codex) and one without an end (`gh`) are not here.
 No key and no address is read or shown. Exit 0 it was read; 1 one of them could not be read.
 """
 import argparse
@@ -102,13 +103,23 @@ def database_keys():
             yield {"what": f"this machine's key to the config database {profile}", "ends": f"{end}T00:00:00Z" if end else None, "renew": f"bin/config_db_setup.py key {profile}"}
 
 
+def service_keys():
+    """31 Dec 2026: a test key was removed after a test, and the human heard of it when the next test stood still."""
+    import connector_registry
+    for key in connector_registry.local_keys():
+        if key["ends"] or key["worked"] and not key["here"]:
+            yield {"what": f"key {key['name']}", "ends": key["ends"] or None, "renew": "bin/set_secret.py --missing",
+                   **({} if key["here"] else {"now": f"gone from {str(key['path']).replace(str(Path.home()), '~')}"})}
+
+
 def rows():
     """(what was read, what was not)."""
+    import connector_registry
     found, lost = [], []
-    for name, read in (("claude", claude_logins), ("tailscale", tailnet), ("database", database_keys)):
+    for name, read in (("claude", claude_logins), ("tailscale", tailnet), ("database", database_keys), ("keys", service_keys)):
         try:
             found += read()
-        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as why:
+        except (OSError, ValueError, KeyError, subprocess.TimeoutExpired, connector_registry.RegistryError) as why:
             lost.append(f"{name}: {type(why).__name__}")
     return found, lost
 

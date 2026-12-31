@@ -134,6 +134,7 @@ disturb my uncommitted WIP** in the main repo. **DON'T write repository config f
   worktrees, containers, simulators, branches, Herdr spaces), and see on the disk or the port that it is gone:
   a branch deleted on GitHub still stands here. Keep build caches and the
   warmed `agent` simulator. `references/dev-server-hygiene.md` § Track what you started, `/sk:meta-cleanup-worktrees`.
+- A key, login or permission he gave stays: a test stops using it, nothing removes it (`references/connectors-setup.md` § Secret homes).
 - Hard stop, another's work: touch only your own. Preserve unique work and durable outcomes. Never kill a live owner's build or simulator; only a printed `reclaim-sim` frees an ended owner's.
   Signal only proven owned processes or candidates passing the existing orphan gate (`bin/kill-orphan-workers.sh`).
 - **DO inspect names/metadata only; keep arguments and environment values private.** Apply
