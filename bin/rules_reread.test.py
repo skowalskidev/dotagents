@@ -572,7 +572,7 @@ class Hooks(Case):
         out = subprocess.run([sys.executable, str(HERE / program), *argv], input=json.dumps(payload), env=env,
                              capture_output=True, text=True, timeout=60, cwd=str(self.tmp))
         self.assertEqual(out.returncode, 0, out.stderr[-300:])
-        return json.loads(out.stdout)['hookSpecificOutput']['additionalContext'] if out.stdout.strip() else ''
+        return json.loads(out.stdout.strip('\0\n'))['hookSpecificOutput']['additionalContext'] if out.stdout.strip('\0\n') else ''
 
     def test_the_session_start_and_tool_hook_registers_then_delivers_once(self):
         self.hook('quota_resume.py', {'hook_event_name': 'SessionStart', 'source': 'startup'}, 'hook')

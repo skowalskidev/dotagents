@@ -1448,7 +1448,7 @@ def test_no_receipt_is_left_without_a_reader(dl):
     import prompt_hook
     for case in ("typed while the reader works", "the reader is ended, the next one waits", "a receipt nobody can read"):
         with tempfile.TemporaryDirectory() as tmp, patch.object(dl, "not_his", return_value=""), patch.object(dl, "open_prs", return_value=[]), patch.object(dl, "intake_root", return_value=Path(tmp)), \
-                patch("obligations.left_prompts"), patch.object(prompt_hook.os, "setsid"), patch.object(dl.time, "sleep") as sleep:
+                patch.object(dl, "sync_in_background"), patch.object(dl.time, "sleep") as sleep:
             root, read = Path(tmp), dl.record
             folder = root / ".context" / "decision-intake"
             types = lambda n: dl.capture_intake(root, dict(session_id="s1", transcript_path="", prompt=f"merge #{n}"))  # noqa: E731
@@ -1466,11 +1466,11 @@ def test_no_receipt_is_left_without_a_reader(dl):
                 with (folder / ".lock").open("a") as busy:
                     fcntl.flock(busy, fcntl.LOCK_EX)
                     sleep.side_effect = lambda s: s == 0.2 and fcntl.flock(busy, fcntl.LOCK_UN)
-                    prompt_hook.main(["left", "gone"])
+                    prompt_hook.read_orders({"prompt": "merge #102"}, patience=0)
             else:
                 next(folder.glob("*.json")).write_text("{")
                 types(102)
-                prompt_hook.main(["left", "gone"])
+                prompt_hook.read_orders({"prompt": "merge #102"}, patience=0)
                 check((0.2,) not in [call.args for call in sleep.call_args_list], "one waits for a receipt nobody can read")
             want = ["102"] if case.startswith("a receipt") else ["101", "102"]
             got = [d["pr"] for d in dl.replay(root).values()]

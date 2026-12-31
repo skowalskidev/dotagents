@@ -1278,14 +1278,20 @@ def goes_first(a, text):
 
 
 def list_parts(text, model, now, raw=None):
-    """(the parts of one message, whether its first row stays). `raw`: the message with the marks of what he pasted. One call of the smallest model; without an answer, for an empty answer and for
-    a message too long to read whole, the first row stays and nothing stands in its place."""
+    """(the parts of one message, whether its first row stays, whether the model answered that it asks for nothing). `raw`: the message with the
+    marks of what he pasted. One call of the smallest model; without a usable answer, for an empty one and for a message too long to read
+    whole, the first row stays and nothing stands in its place."""
     if len(text) > BATCH_CHARS:
-        return [], True
+        return [], True, False
     if MOVES_ALONE.fullmatch(text):
-        return [dict(quote=text.strip(), ask=text.strip(), type="do", tells=False, first=True, prs=[int(n) for n in re.findall(r"(?:#|/pull/)(\d+)", text)])], False
-    got, _ = model(LIST_RULES + LISTED_RULE, f"=== m1 | {local(now)} ===\n{text}", "mechanic")
-    return every_sentence(text, [a for _, a in read_asks(got, {"m1": {"id": "m1", "text": text, "own": typed_messages.own_text(text if raw is None else raw)}}, {"not his words": 0})])
+        return [dict(quote=text.strip(), ask=text.strip(), type="do", tells=False, first=True, prs=[int(n) for n in re.findall(r"(?:#|/pull/)(\d+)", text)])], False, False
+    try:
+        got, _ = model(LIST_RULES + LISTED_RULE, f"=== m1 | {local(now)} ===\n{text}", "mechanic")
+        parts, stays = every_sentence(text, [a for _, a in read_asks(got, {"m1": {"id": "m1", "text": text, "own": typed_messages.own_text(text if raw is None else raw)}}, {"not his words": 0})])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as why:
+        orchestrator_log.signal("typed-unread", step="answer", error=type(why).__name__)
+        return [], True, False
+    return parts, stays, isinstance(got, dict) and got.get("asks") == []
 
 
 IMAGE_MARK = re.compile(r"\[Image #\d+\]")
@@ -1358,7 +1364,10 @@ def typed(payload, model=auditor.model):
         note_chat(payload, at)
         obligations.took(kept, "ask")
     if not quota_resume.soft_stop("claude"):
-        obligations.write_parts(root, ident, *list_parts(text, model, at, payload["prompt"]))
+        try:
+            obligations.write_parts(root, ident, *list_parts(text, model, at, payload["prompt"]))
+        except OSError as why:  # the store stayed busy: the message is put to the model again (obligations.to_read_again)
+            orchestrator_log.signal("typed-unread", step="parts", error=type(why).__name__)
         enlist(root)
     return ident
 
@@ -1467,13 +1476,12 @@ def rows_for(said, rows):
 
 
 def saved_messages(folder, now):
-    """(his messages in the saved files that a reader still lacks or took late, the files nobody can read)."""
+    """(his messages in the saved files that a reader still lacks or took late, the files nobody can read). A young file counts: its reader is at
+    work, and _watch lists no message a second time that has a file."""
     said, broken = [], []
     for path in [*folder.glob("*.json"), *folder.glob("*.late")]:
         try:
-            at = int(path.name.split("-")[0])
-            if path.suffix == ".json" and now - at < 60:
-                continue
+            at = int(path.stat().st_mtime if path.name.startswith("new-") else path.name.split("-")[0])
             where, terminal, login, payload = path.read_text(encoding="utf-8", errors="replace").split("\n", 3)
             payload = json.loads(payload)
             sid = str(payload.get("session_id") or "")

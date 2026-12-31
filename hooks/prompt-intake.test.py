@@ -4,19 +4,23 @@ bin/ask_audit.py watch and count): real processes in an installation and a proje
 It stands apart from bin/prompt_hook.test.py, which has 30 seconds."""
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class TypedNeverLost(unittest.TestCase):
-    """Simon, 30 Dec 2026: "you should not be missing anything". The real hook, ended by its real timer, in an installation
+    """Simon, 30 Dec 2026: "you should not be missing anything". The real hook in an installation
     and a project of its own with a temporary store. Only the model, GitHub and Herdr are absent: PATH holds none of them."""
     LINK = "https://github.com/acme/shop/pull/"
 
@@ -28,6 +32,8 @@ class TypedNeverLost(unittest.TestCase):
         self.there, self.project, self.chats = self.t / ".agents", self.t / "shop", self.t / "chats"
         for folder in ("bin", "hooks", "contracts"):
             shutil.copytree(ROOT / folder, self.there / folder, ignore=shutil.ignore_patterns("*.test.*", "__pycache__"))
+        hook = self.there / "bin" / "prompt_hook.py"
+        hook.write_text(hook.read_text().replace("patience=12", "patience=1"))  # no test waits for the refresh to come first
         for folder in (self.chats, self.t / "tmp"):
             folder.mkdir()
         subprocess.run(["git", "init", "-q", str(self.project)], check=True)
@@ -61,24 +67,22 @@ class TypedNeverLost(unittest.TestCase):
         return dict(hook_event_name="UserPromptSubmit", session_id=sid, cwd=str(self.project),
                     transcript_path=str(self.chat(sid)), prompt=words, **more)
 
-    def hook(self, words, sid="s1", ended=False, recovers=False, **env):
-        """One prompt through hooks/prompt-intake.sh. `ended`: its Python stands still behind its own signal handler, so the script's real
-        timer and the real handler end it. `recovers`: what the script then starts runs for real; without it that is lost too (the Mac
-        went to sleep), and a later pass has to do."""
+    def hook(self, words, sid="s1", ended=False, after="payload = json.loads(sys.stdin.buffer.read())\n", does="__import__('os')._exit(9)", **env):
+        """One prompt through hooks/prompt-intake.sh; returns what the chat got. `ended`: its program `does` this right `after` that line: it
+        dies (the Mac went to sleep), so a later pass has to do."""
         script = self.there / "bin" / "prompt_hook.py"
         real = script.read_text()
         if ended:
-            reads, takes = "payload = json.loads(sys.stdin.buffer.read())\n", "if argv[:1] == ['left'] and len(argv) == 2:"
-            assert real.count(reads) == 1 and real.count(takes) == 1
-            stands = real.replace(reads, reads + "            if argv[0] == 'dispatch':\n                __import__('time').sleep(30)\n")
-            script.write_text(stands if recovers else stands.replace(takes, "if argv[:1] == ['left']:\n        return 0\n    if False:"))
+            assert real.count(after) == 1
+            room = real[:real.index(after)].rpartition("\n")[2]
+            script.write_text(real.replace(after, f"{after}{room}{does} if 'dispatch' in __import__('sys').argv else None\n"))
         try:
-            subprocess.run(["bash", str(self.there / "hooks" / "prompt-intake.sh")], input=json.dumps(self.payload(words, sid)),
-                           text=True, capture_output=True, timeout=120, check=True,
-                           env={**self.env, "CLAUDE_PROJECT_DIR": str(self.project), **env})
+            return subprocess.run(["bash", str(self.there / "hooks" / "prompt-intake.sh")], input=json.dumps(self.payload(words, sid)),
+                                  text=True, capture_output=True, timeout=120, check=True,
+                                  env={**self.env, "CLAUDE_PROJECT_DIR": str(self.project), **env}).stdout
         finally:
-            if ended and not recovers:
-                self.settle()  # what the script started has read the standing file and gone before the real one is back
+            if ended:
+                self.settle()  # it has read the changed file and gone before the real one is back
             script.write_text(real)
 
     def lost(self, words, sid="s1", at=None):
@@ -87,11 +91,14 @@ class TypedNeverLost(unittest.TestCase):
         self.says(words, sid, at)
         self.hook(words, sid, ended=True)
         kept, = set(self.saved.glob("*.json")) - before
-        if at:  # typed then: the file's name says so
-            kept = kept.rename(self.saved / f"{int(at)}-{kept.name.split('-')[1]}")
+        if at:
+            os.utime(kept, (at, at))
         return self.old(kept)
 
     def old(self, path, seconds=90):
+        """The next pass takes it. Its name keeps the time he typed, as bin/prompt_hook.py saved_file gives it."""
+        if path.name.startswith("new-"):
+            path = path.rename(self.saved / f"{int(path.stat().st_mtime)}-{path.name[4:]}")
         os.utime(path, (time.time() - seconds,) * 2)
         return path
 
@@ -142,55 +149,103 @@ class TypedNeverLost(unittest.TestCase):
         self.next_pass()
         self.assertEqual(self.orders(), ["101"])
 
-    def test_a_killed_hook_takes_its_message_up_itself(self):
+    def test_a_slow_hook_holds_nobody_up_and_loses_nothing(self):
+        """31 Dec 2026: under load the hook ran 5 to 12 s, the host threw its answer away, and 71 of 73 messages of his got none."""
         self.says("merge 101")
-        self.hook("merge 101", ended=True, recovers=True)  # no other prompt follows
-        end = time.monotonic() + 240
-        while (self.orders() != ["101"] or self.left()) and time.monotonic() < end:
-            time.sleep(0.5)
+        waits = Path(self.py("import prompt_hook\nchat = dict(cwd=%r, session_id='s1')\nprompt_hook.stage_ready('advisory-bundle', chat, 'the queue stands still')\n"
+                             "print(prompt_hook._directory('late', chat))" % str(self.project)).strip()) / "context"
+        began = time.monotonic()
+        said = self.hook("merge 101", ended=True, does="__import__('time').sleep(6)")
+        self.assertEqual(said, "", "nothing half of it")
+        self.assertGreater(time.monotonic() - began, 6)  # settle() waited for the program behind the hook
+        self.assertEqual((self.orders(), self.asks(), self.left()), (["101"], ["merge 101"], []))
+        self.assertIn("the queue stands still", waits.read_text())
+        self.assertNotIn("REPLY SHAPE", waits.read_text(), "each prompt gets its own")
+        for n in range(9):  # the next one whose answer is in time, on a busy machine not always the first
+            self.says(f"and the next {n}")
+            said = self.hook(f"and the next {n}")
+            self.settle()
+            if said:
+                break
+        self.assertEqual(json.loads(said)["hookSpecificOutput"]["additionalContext"].count("the queue stands still"), 1, "the next prompt has it")
+        self.assertFalse(waits.exists(), "once")
+
+    def test_a_message_whose_program_never_started_keeps_its_time(self):
+        self.says("merge 101")
+        self.hook("merge 101", ended=True, after="from __future__ import annotations\n")
+        kept, = self.saved.iterdir()
+        typed = int(kept.stat().st_mtime)
+        self.assertEqual((kept.name[:4], self.saved.stat().st_mode & 0o777), ("new-", 0o700), "saved before any program ran, where nobody else can look")
+        self.py("import obligations,time\nobligations.left_prompts(now=time.time() + 50)")
+        self.assertTrue(kept.exists(), "its program may still come")
+        self.py("import obligations,time\nobligations.left_prompts(now=time.time() + 70)")
+        self.settle()
+        self.assertEqual((self.orders(), self.asks(), self.left()), (["101"], ["merge 101"], []))
+        self.assertEqual([r["source_message"]["at"] for r in self.rows("obligations") if r.get("t") == "open" and r.get("part") == 0], [typed])
+
+    def test_a_hook_the_host_ends_has_saved_the_message_whole(self):
+        """Its answer is lost with it, his words are not, whether its program had begun or never came."""
+        words = "merge 101" + "\nand a long remark" * 9000
+        hook = self.there / "hooks" / "prompt-intake.sh"
+        text = hook.read_text()
+        starts = "exec 3< <("
+        self.assertEqual((text.count(starts), re.findall(r"\bdate\b|\bcat\b|\$\((?![<(])", text[:text.index("prompt-unsaved")].split("payload=", 1)[1])), (1, []), "no program before the save")
+        hook.write_text(text.replace(starts, "sleep 9; " + starts))  # nothing after the save gets a processor
+        self.says(words)
+        job = subprocess.Popen(["bash", str(hook)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True,
+                               env={**self.env, "CLAUDE_PROJECT_DIR": str(self.project)})
+        with self.assertRaises(subprocess.TimeoutExpired):
+            job.communicate(json.dumps(self.payload(words)).encode(), timeout=5)  # the host's limit
+        os.killpg(job.pid, signal.SIGKILL)
+        self.assertEqual(job.communicate()[0], b"")
+        kept, = self.saved.iterdir()
+        self.assertEqual(json.loads(kept.read_text().split("\n", 3)[3])["prompt"], words)
+        hook.write_text(text)
+        self.next_pass()
+        self.assertEqual((self.orders(), [" ".join(a.split()) for a in self.asks()], self.left()), (["101"], [" ".join(words.split())], []))
+
+    def test_a_program_that_has_not_begun_outlives_a_hook_ended_with_all_its_group(self):
+        """He types one order and goes away: nobody else brings it on a server, and at home the clock comes after up to six minutes."""
+        script, late = self.there / "bin" / "prompt_hook.py", "from __future__ import annotations\n"
+        real = script.read_text()
+        script.write_text(real.replace(late, late + "__import__('time').sleep(3 * ('dispatch' in __import__('sys').argv))\n", 1))
+        self.says("merge 101")
+        job = subprocess.Popen(["bash", str(self.there / "hooks" / "prompt-intake.sh")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True,
+                               env={**self.env, "CLAUDE_PROJECT_DIR": str(self.project)})
+        with self.assertRaises(subprocess.TimeoutExpired):
+            job.communicate(json.dumps(self.payload("merge 101")).encode(), timeout=1)
+        os.killpg(job.pid, signal.SIGKILL)
+        job.communicate()
         self.settle()
         self.assertEqual((self.orders(), self.asks(), self.left()), (["101"], ["merge 101"], []))
 
-    def test_a_hook_ended_after_its_intake_still_records_the_order(self):
-        script = self.there / "bin" / "prompt_hook.py"
-        took = "obligations.took(kept, 'ledger')\n"
-        real = script.read_text()
-        assert real.count(took) == 1
-        script.write_text(real.replace(took, took + "                    __import__('time').sleep(30)\n"))  # the order waits in the queue
+    def test_the_hook_itself_ends_in_time(self):
         self.says("merge 101")
-        self.hook("merge 101")  # no other prompt follows
-        end = time.monotonic() + 240
-        while self.orders() != ["101"] and time.monotonic() < end:
-            self.settle(5)
-            time.sleep(0.5)
-            if not subprocess.run(["/usr/bin/pgrep", "-f", str(self.t)], capture_output=True).returncode == 0:
-                break
-        self.assertEqual(self.orders(), ["101"])
+        script = self.there / "bin" / "prompt_hook.py"
+        script.write_text(script.read_text().replace("import time\n", "import time\ntime.sleep(8)\n", 1))
+        began = time.monotonic()
+        self.hook("merge 101")
+        self.assertLess(time.monotonic() - began, 5, "the host's limit")
+        self.settle()
+        self.assertEqual((self.orders(), self.asks(), self.left()), (["101"], ["merge 101"], []))
 
-    def test_a_second_timer_signal_cannot_stick_the_hook(self):
-        """The script's timer signals the group and then the process. The second signal met the first one's wait, and the hook never
-        ended: his prompt stood until the host gave up."""
-        code = '''import os, signal, subprocess, sys, time
-sys.path.insert(0, sys.argv[1])
-import prompt_hook
-def dispatch(payload):
-    child = subprocess.Popen(["/bin/sleep", "20"], start_new_session=True)
-    prompt_hook.ACTIVE.add(child)
-    reap = child._try_wait
-    def again(flags):  # the second signal, while the first one waits for the child
-        child._try_wait = reap
-        os.kill(os.getpid(), signal.SIGTERM)
-        time.sleep(0.2)
-        return reap(flags)
-    child._try_wait = again
-    os.kill(os.getpid(), signal.SIGTERM)
-    time.sleep(5)
-prompt_hook.dispatch = dispatch
-sys.exit(prompt_hook.main(["dispatch"]))
-'''
-        done = subprocess.run(["/usr/bin/python3", "-c", code, str(self.there / "bin")], input="{}", text=True, capture_output=True,
-                              timeout=15, env=self.env)
-        self.assertEqual(done.returncode, 143, done.stderr)
+    def test_a_program_that_dies_after_its_intake_leaves_the_order_to_the_next_prompt(self):
+        self.says("merge 101")
+        self.hook("merge 101", ended=True, after="obligations.took(kept, 'ledger')\n")
+        self.says("add the export button", "s2")
+        self.hook("add the export button", "s2")
+        self.until(lambda: self.orders() == ["101"] and not self.left())
+        self.assertEqual((self.orders(), self.left()), (["101"], []))
+
+    def test_an_order_is_read_without_his_next_message_when_the_refresh_never_gets_to_it(self):
+        ledger = self.there / "bin" / "decision_ledger.py"
+        real, line = ledger.read_text(), "            root = root_of(payload.get(\"cwd\"))\n            if event in"
+        self.assertEqual(real.count(line), 1)
+        ledger.write_text(real.replace(line, "            os._exit(9)  # its eight seconds are over\n" + line))
+        self.says("merge 101")
+        self.hook("merge 101")
+        self.settle()
+        self.assertEqual((self.orders(), self.left(), list((self.project / ".context/decision-intake").glob("*.json"))), (["101"], [], []))
 
     def test_a_workers_file_orders_nothing_while_his_own_beside_it_does(self):
         launches = self.there / "state" / "worker-launches"
@@ -226,7 +281,7 @@ sys.exit(prompt_hook.main(["dispatch"]))
         self.lost("merge 101")
         second = self.lost("merge 102")
         first, = [p for p in self.saved.glob("*.json") if p != second]
-        same = self.saved / (first.name.split("-")[0] + "-" + second.name.split("-")[1])
+        same = self.saved / (first.name.split("-")[0] + "-" + second.name.split("-", 1)[1])
         second.rename(same)
         self.next_pass()
         self.assertEqual((sorted(self.orders()), sorted(self.asks()), self.left()), (["101", "102"], ["merge 101", "merge 102"], []))
@@ -306,6 +361,27 @@ sys.exit(prompt_hook.main(["dispatch"]))
         self.assertIn("not in the ask list after 5 min", told[0])
         self.assertIn('Starts: "add the forgotten button"', told[0])
         self.assertEqual((self.watch(400), self.asks().count("add the forgotten button")), (told, 1))
+
+    def test_a_message_found_missing_gets_its_own_time_and_no_receipt_of_another(self):
+        """The watch behind one message lists another: until 31 Dec 2026 that one got the first one's time, and the first one's file its receipt."""
+        self.typed("add the export button")
+        self.watched_since(600)
+        at = time.time() - 40
+        self.says("add the queued button", at=at, queued=True)
+        self.typed("merge 101")
+        self.assertEqual(sorted(self.asks()), ["add the export button", "add the queued button", "merge 101"])
+        when = {r["item"]: r["source_message"]["at"] for r in self.rows("obligations") if r.get("t") == "open" and r.get("part") == 0}
+        self.assertLess(abs(when["add the queued button"] - at), 2)
+
+    def test_a_saved_file_younger_than_a_minute_is_no_missing_message(self):
+        self.typed("add the export button")
+        self.watched_since(600)
+        kept = self.lost("add the second button", at=time.time() - 40)
+        self.old(kept, 40)
+        self.assertEqual((self.watch(), self.asks()), ([], ["add the export button"]), "its reader may still be at work")
+        self.old(kept)
+        self.watch()
+        self.assertEqual((self.watch(), self.asks(), self.left()), ([], ["add the export button", "add the second button"], []))
 
     def test_a_message_recorded_late_is_told_once_and_kept_while_nobody_listens(self):
         kept = self.lost("add the slow button", at=time.time() - 400)
@@ -505,7 +581,7 @@ sys.exit(prompt_hook.main(["dispatch"]))
         self.assertIn("folder unknown", sent[()][1])
 
     def test_many_prompts_on_a_busy_machine_are_all_recorded(self):
-        """Two processes keep the processor busy for under a minute; whatever the hook's 1.7 s cut off is taken up afterwards."""
+        """Two processes keep the processor busy for under a minute; what the hook had no time for goes on behind it."""
         busy = [subprocess.Popen(["/usr/bin/python3", "-c", "import time\nend = time.time() + 40\nwhile time.time() < end: pass"]) for _ in range(2)]
         try:
             for n in range(101, 109):
@@ -524,5 +600,15 @@ sys.exit(prompt_hook.main(["dispatch"]))
         self.assertEqual((sorted(self.orders()), len(self.asks()), self.left()), ([str(n) for n in range(101, 109)], 8, []))
 
 
+def in_parts(parts=3):
+    """The cases mostly wait, each in a folder of its own, so they run in parts at once: in a row they took nine of the ten minutes they have."""
+    every = [f"TypedNeverLost.{name}" for name in unittest.defaultTestLoader.getTestCaseNames(TypedNeverLost)]
+    with ThreadPoolExecutor(parts) as pool:
+        done = list(pool.map(lambda n: subprocess.run([sys.executable, __file__, *every[n::parts]], capture_output=True, text=True), range(parts)))
+    for part in sorted(done, key=lambda d: d.returncode != 0):  # a failure last: the contract prints the end
+        sys.stderr.write(part.stderr)
+    return int(any(part.returncode for part in done))
+
+
 if __name__ == "__main__":
-    unittest.main()
+    sys.exit(unittest.main() if sys.argv[1:] else in_parts())

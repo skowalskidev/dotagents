@@ -905,7 +905,7 @@ class PastTheirDate(unittest.TestCase):
 
     def test_a_wait_has_a_date_and_an_owner_that_lives(self):
         ident=self.add('a');bad=lambda words,owner='orchestrator',by=90000:self.assertRaisesRegex(ValueError,words,outcome.park,ident,owner,now=200,by=by,**self.WAIT)
-        for by in (None,'','soon',150,'1970-01-01'):bad('date to look again',by=by)
+        for by in (None,'','soon',150,'1969-12-30'):bad('date to look again',by=by)
         for owner in ('Simon','you'):bad('never owns',owner)
         bad('has ended','t8');bad('has ended','t99');bad('no lead of area prices','sub-orchestrator:prices');bad('no agent role','my worker')
         self.assertNotIn('waiting',outcome.read()[ident])
