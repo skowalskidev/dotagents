@@ -136,8 +136,8 @@ def send(profile):
 def run(given):
     """Writes each fact of this chat that did not go yet. True when nothing of the message is missing, so its saved file may go."""
     import obligations
-    path, there = str(given.get("transcript_path") or ""), db.services().sections()
-    if not there or not path:  # no database on this machine
+    path, there = str(given.get("transcript_path") or ""), [p for p in db.services().sections() if db.holds(p, "hook")]
+    if not there or not path:  # no database on this machine, or none for his words
         return True
     root = Path(obligations._root(given.get("cwd")))
     profile, project = db.profile_here(root), None

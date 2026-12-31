@@ -11,7 +11,7 @@
   config_db_setup.py sql <profile>           run the SQL from stdin as the owner; a lasting change is a new numbered file
   config_db_setup.py api <profile> METHOD /v1/path   call Supabase's Management API on the config's own project, JSON body from stdin
   config_db_setup.py key <profile>           swap the sign-in's key for a token that opens the config's project alone (hidden prompt)
-  config_db_setup.py own-logins <profile> <machine> [--on <ssh name>]   logins of its own for one machine, which replace the shared ones there
+  config_db_setup.py own-logins <profile> <machine> [--on <ssh name>] [--only worker]   logins of its own for one machine, which replace the shared ones there
   config_db_setup.py retire-shared <profile>   stop the shared logins, once every machine has its own
   config_db_setup.py check [profile ...]     one line per part: PASS, FAIL with what to do, or SKIP with the reason
   config_db_setup.py close-area <profile> moved --moved-at <time> [--dry-run]
@@ -360,22 +360,23 @@ def build(args, wanted, section, password):
     return check([args.profile])
 
 
-def own_logins(profile, machine, on=""):
+def own_logins(profile, machine, on="", only=()):
     """A set of logins for one machine, so a row says which machine wrote it and one machine can be locked out alone. ON: its ssh name; the
-    passwords go there through ssh and are shown nowhere. They replace the shared logins on that machine at once."""
+    passwords go there through ssh and are shown nowhere. They replace the shared logins on that machine at once. ONLY: a machine that somebody
+    else administers, or whose disk is not encrypted, gets the worker's alone."""
     if not re.fullmatch(r"[a-z][a-z0-9]{1,15}", machine):
         raise Stop("name the machine with 2 to 16 small letters or digits")
     who = owner_word(profile)
     if not who:
         raise Stop(f"no owner's password for {profile} here: config_db_setup.py setup {profile}")
     section, owner, password = who
-    wanted = {f"{name}_{machine}": level for name, _, level in (row.partition(":") for row in LOGINS)}
+    wanted = {f"{name}_{machine}": level for name, _, level in (row.partition(":") for row in LOGINS) if not only or name in only}
     there = set(as_owner(section, owner, password, "select login from config.agent where retired_at is null").splitlines())
     as_owner(section, owner, password, "".join(
         f"select config.agent_add('{n}', '{GROUPS[level]}', '{'worker' if level == 'cleanup' else level}');" for n, level in wanted.items() if n not in there) or "select 1")
     words = {full_name(n, owner): secrets.token_urlsafe(32) for n in wanted}
     as_owner(section, owner, password, "".join(f"alter role {user.partition('.')[0]} password '{scram(word)}';" for user, word in words.items()))
-    new = {**{k: v for k, v in section.items()}, "user": full_name(f"worker_{machine}", owner)}
+    new = {**{k: v for k, v in section.items()}, "user": full_name(next(reversed(wanted)), owner)}  # worker stands last in LOGINS
     if on:
         ca = Path(new.pop("sslrootcert", "") or os.devnull).read_text(encoding="utf-8")
         import machine_allocator  # its one way to another machine: it refuses one he put to sleep
@@ -874,7 +875,7 @@ def nightly():
             if word and account.awake(word, ref_of(profile), wait=False):
                 more.append(f"{profile} was paused and wakes up")
                 continue
-            tidied += tidy(profile)
+            tidied += tidy(profile) if db.holds(profile, "cleanup") else 0
             seen += 1
             if word:
                 more += [f"{profile} got new SQL files"] if update(profile) else []
@@ -921,6 +922,7 @@ def main(argv=None):
     own.add_argument("profile")
     own.add_argument("machine")
     own.add_argument("--on", default="", metavar="ssh name")
+    own.add_argument("--only", action="append", choices=["worker"])
     commands.add_parser("retire-shared").add_argument("profile")
     old = commands.add_parser("close-area")
     old.add_argument("profile")
@@ -945,7 +947,7 @@ def main(argv=None):
         if args.command == "key":
             return new_key(args.profile)
         if args.command == "own-logins":
-            own_logins(args.profile, args.machine, args.on)
+            own_logins(args.profile, args.machine, args.on, args.only or ())
             return 0
         if args.command == "retire-shared":
             retire_shared(args.profile)

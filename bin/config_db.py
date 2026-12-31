@@ -147,7 +147,23 @@ def login_for(profile, wanted=None):
         raise Wrong("CONFIG_DB_LOGIN is no login name")
     base, dot, ref = user.partition(".")
     ending = base.partition("_")[2]
-    return wanted + (f"_{ending}" if ending and "_" not in wanted else "") + dot + ref
+    login = wanted + (f"_{ending}" if ending and "_" not in wanted else "") + dot + ref
+    if ending and not held(login):  # a write kept for it would hold up every later one
+        raise Away(f"this machine has no login {login.partition('.')[0]}: the home machine does that work")
+    return login
+
+
+def held(login):
+    """A machine set up with `own-logins --only worker` has the password of that login alone."""
+    with contextlib.suppress(OSError):
+        return any(line.split(":", 4)[3:4] == [login] for line in (files() / "pgpass").read_text(encoding="utf-8").splitlines())
+    return False
+
+
+def holds(profile, wanted):
+    with contextlib.suppress(Away):
+        return bool(login_for(profile, wanted))
+    return False
 
 
 # ------------------------------------------------------------------ what this machine reads: the free plan moves 5 GB a month
