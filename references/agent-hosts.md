@@ -547,7 +547,8 @@ TEST: `by-itself --dry-run` lists every live Claude and Codex process with what 
 
 ## Verification
 
-Run `python3 bin/agent_runtime.test.py` and `python3 hooks/config-contract.test.py` from the config root.
+Run `/usr/bin/python3 bin/agent_runtime.test.py` and `/usr/bin/python3 hooks/config-contract.test.py` from the config root: the hooks run on that
+Python, 3.9 on a Mac, and a newer one passes what it can't run.
 Keep tests inside temporary homes with fake executables; do not spend model calls or contact cloud services.
 Verify a fresh session names the selected registry project and applies shared instructions before tools.
 Keep the native runtime's trust/auth steps explicit in the hand-back when human interaction remains.
