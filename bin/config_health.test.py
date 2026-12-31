@@ -366,6 +366,34 @@ def outcomes(check):
         check("an item that returns is marked and needs a new owner", back.get("recurred") == 1 and not h.owned(back), str(back))
 
 
+def red_on_main(check):
+    """A red criterion that no undo takes back stands as a repair item until main passes again."""
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        h, now = module(tmp), time.time()
+        kept = Path(tmp) / ".agents" / ".git" / "agent-config-postmerge.jsonl"
+        check("a machine that lands nothing is quiet", h.main_findings() == [])
+        kept.parent.mkdir(parents=True)
+        old = {"result": "red-before", "failing": ["a-check"], "at": iso(now - 7200)}
+        stuck = {"result": "fail", "failing": ["b-check"], "revert": None, "at": iso(now - 3600)}
+        for name, rows, want in (
+                ("red before its landings is an item", [old], ["a-check"]),
+                ("an undo that conflicted is one too", [old, stuck], ["a-check", "b-check"]),
+                ("a landing that was undone is none", [dict(stuck, revert="c" * 40)], []),
+                ("the undo at the next try closes it", [stuck, dict(stuck, revert="c" * 40)], []),
+                ("a repair on main closes its own criterion only", [old, stuck, {"result": "repaired", "failing": ["b-check"]}], ["a-check"]),
+                ("a run without a verdict closes nothing", [old, {"result": "unknown", "failing": ["a-check"]}], ["a-check"]),
+                ("the next green run closes it", [old, stuck, {"result": "pass"}], [])):
+            kept.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            got = h.main_findings()
+            check(name, [c for c in ("a-check", "b-check") if any(c in f["why"] for f in got)] == want and len(got) == bool(want), str(got))
+        kept.write_text(json.dumps(old) + "\n")
+        parts = h.scan()["parts"]
+        check("it waits for an owner like every other item", "main:suite" in parts and "main:suite" in h.unowned({"parts": parts})
+              and abs(parts["main:suite"]["firstSeen"] - (now - 7200)) < 2, str(parts.get("main:suite")))
+        kept.write_text(json.dumps({"result": "pass"}) + "\n")
+        check("a green run takes it off the list", "main:suite" not in h.scan()["parts"])
+
+
 def compiled_once(check):
     """26 Dec 2026: 62 unchanged files were compiled at every session start, 1.4 s. The result is kept per file version."""
     spec = importlib.util.spec_from_file_location("health_compiled", TOOL)
@@ -500,6 +528,7 @@ def main():
     replay(check)
     outcomes(check)
     startup(check)
+    red_on_main(check)
     compiled_once(check)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         home = make_home(tmp)

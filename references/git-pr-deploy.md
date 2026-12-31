@@ -943,7 +943,8 @@ merge, the large ones after it, with a rollback ([Google TAP](https://research.g
   nothing is queued, or when one waited 10 minutes. A red criterion runs once more alone, on a server or on GitHub, then on the range's base and at
   each landing, oldest first; only the landing that first fails it is undone, and only when main as it stands now fails it too: after a repair
   that landed meanwhile there is nothing to undo. A timeout, a crash or an undo that conflicts keeps its landings on the
-  list for the next run (three tries, then with the next landing). A criterion that was red before undoes nothing. The verdicts: `<git-common-dir>/agent-config-postmerge.jsonl`.
+  list for the next run (three tries, then with the next landing). A criterion that was red before undoes nothing and stands
+  as a repair item (`main:suite` in `bin/config_health.py`) until a full run passes. The verdicts: `<git-common-dir>/agent-config-postmerge.jsonl`.
 - **DO bring back every commit an automatic revert undid, not only the one its subject names:** `git log --no-merges --oneline <sha before>..<landed sha>`
   (both are in the revert's message). TEST: every listed commit's change is on main or has a drop reason (the fix for 12 changes lost after reverts
   whose failing check had nothing to do with them).
