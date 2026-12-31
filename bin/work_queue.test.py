@@ -31,7 +31,7 @@ spec = importlib.util.spec_from_file_location('work_queue', SOURCE)
 wq = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wq)
 
-MAC = {'state': 'ready', 'name': 'mac', 'local': True, 'boundary': 'personal', 'audit': {'os': 'macos'}}
+MAC = {'state': 'ready', 'name': 'mac', 'local': True, 'boundary': 'personal', 'audit': {'os': 'macos', 'capabilities': {'ios-simulator': True}}}
 BOX = {'state': 'ready', 'name': 'box', 'local': False, 'boundary': 'work', 'audit': {'os': 'linux'}}
 MACHINES = {'mac': MAC, 'box': BOX}
 
@@ -644,6 +644,10 @@ class ProcessorTaken(unittest.TestCase):
         held = [{'name': 'box', 'task': {'worker_name': name, 'priority': 'low'}} for name in ('b', 'c', 'gone')]
         self.assertIsNone(wq.alloc.processor_taken(box, load, {'priority': 'normal'}, held), 'two of the three do lower work')
         self.assertIn('took 3.6 of 4.0 cores', wq.alloc.processor_taken(box, load, {'priority': 'low'}, held))
+        # 31 Dec 05:44: a server that may use half of itself was full at 35 % of the whole, and one more would have started.
+        half = {'cpu_taken_share': .35, 'active_workers': 9, 'room': {'share': .5}}
+        self.assertIn('took 1.4 of 2.0 cores', wq.alloc.processor_taken(box, half, {'priority': 'normal'}, []))
+        self.assertIsNone(wq.alloc.processor_taken(box, dict(half, room={'share': 1.0}), {'priority': 'normal'}, []))
 
 
 class FleetDispatch(unittest.TestCase):
@@ -3751,6 +3755,19 @@ class NoDuplicateLaunch(unittest.TestCase):
         rows = [generated, followup, merge]
         self.assertEqual(wq.bind_live_owners(rows, terms, 1000), [])
         self.assertTrue(all(r.get('worker') is None for r in rows))
+
+    def test_one_pass_reads_each_launch_brief_once_and_the_next_pass_reads_it_afresh(self):
+        import worker_launch
+        rows = [dict(self.parked, label='other-%d' % i, brief='Something else entirely, long enough to be told apart, number %d' % i)
+                for i in range(6)]
+        for name in ('t7', 't8', 't9'):
+            self.receipts[name] = 'Do the work of ' + name
+        terms = [self.term(name, 'chat-' + name) for name in ('t7', 't8', 't9')]
+        with patch.object(worker_launch, 'brief_files', wraps=worker_launch.brief_files) as read:
+            wq.bind_live_owners(rows, terms, 1000)
+            self.assertEqual(read.call_count, 3)   # 3 chats, not 3 chats times 6 rows
+            wq.bind_live_owners(rows, terms, 1000)
+            self.assertEqual(read.call_count, 6)
 
     def test_hand_launch_refuses_a_claimed_or_running_row_and_releases_on_failure(self):
         wq.write([dict(self.parked, state='running', decision_id='abc123', to='mac', started_at=900)])

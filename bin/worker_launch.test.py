@@ -534,7 +534,7 @@ def placement_machine(name, platform, local=False, boundary='personal'):
             'herdr': None if local else name, 'boundary': boundary, 'state': 'ready',
             'role': 'orchestrator' if local else 'worker',
             'subscriptions': [{'agent': a, 'boundary': boundary} for a in ('codex', 'claude')],
-            'audit': {'os': platform, 'capabilities': {'macos': platform == 'macos'},
+            'audit': {'os': platform, 'capabilities': {'macos': platform == 'macos', 'ios-simulator': platform == 'macos'},
                       'hardware': {'cores': 8, 'ram_gib': 32}}}
 
 fleet = [placement_machine('mac', 'macos', True), placement_machine('server', 'linux')]
@@ -586,6 +586,27 @@ def test_platform_placement_and_receipt():
             check(event.get('phase') == 'started' and event.get('launch_id') == receipt['launch_id']
                   and event.get('placement_needs') == expected_need and event.get('receipt_needs') == receipt['needs']
                   and event.get('platform_receipt_matches') is True, 'worker start omitted the matching platform receipt')
+
+
+def test_phone_work_never_starts_on_a_mac_without_xcode():
+    """31 Dec 2026: with a second Mac without Xcode in the fleet, only the audit's simulator may bring it iPhone work."""
+    calm = {'load_per_core': 0.1, 'cpu_idle_percent': 95, 'mem_available_gib': 12, 'steal_percent': None}
+    for simulator, needs, setup, brief, want in (
+            (False, 'macos', False, 'Run Xcode checks.', 'mac'), (False, 'any', False, 'Run the web tests.', 'mini'),
+            (False, 'macos', True, 'Verify this machine.', 'mini'), (True, 'macos', False, 'Run Xcode checks.', 'mini'),
+            (True, 'macos', False, 'Land the branch with /sk:agent-config-sync.', 'mac')):
+        mini = placement_machine('mini', 'macos')
+        mini['audit']['capabilities']['ios-simulator'] = simulator
+        request = args('mini' if want == 'mini' else None)
+        request.needs, request.brief, request.setup = needs, brief, setup
+        request.reason = 'checks on this macOS machine' if want == 'mini' else None
+        with mock.patch.object(alloc, 'read_registry', return_value={'machines': [fleet[0], mini]}), \
+                mock.patch.object(alloc, 'live_loads', return_value=({'mac': dict(calm), 'mini': dict(calm)}, [])), \
+                mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+                mock.patch.object(alloc, 'reserve'), mock.patch.object(worker_launch, 'record', return_value=True), \
+                mock.patch.object(sys.modules.get('config_home') or __import__('config_home'), 'is_home', return_value=(True, '')):
+            rc, pick, why = worker_launch.place_worker_once(request, 'personal')
+        check(rc == 0 and pick['name'] == want, f'{brief} (simulator {simulator}, setup {setup}): {pick and pick["name"]} {why}')
 
 
 def test_started_worker_survives_observation_failure():
@@ -752,6 +773,7 @@ def test_the_started_workers_identity():
 
 
 test_platform_placement_and_receipt()
+test_phone_work_never_starts_on_a_mac_without_xcode()
 test_started_worker_survives_observation_failure()
 with mock.patch.object(worker_launch, 'place_worker', transport_placement):
     test_remote_worker_gets_local_brief_file()

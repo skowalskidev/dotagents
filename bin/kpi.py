@@ -166,8 +166,11 @@ CORRECTION = re.compile(r"^\s*(no\b|nope\b|wrong\b|that'?s (not|wrong)|you (didn
 # correction, and a step asked of Simon later found unnecessary (references/research.md § Verify before answering).
 CHALLENGE = re.compile(r"wrong answer|that('?s| was| is) (wrong|incorrect|not true)|useless steps?|don'?t even need"
                        r"|double[ -]?check|corroborate|are you sure|is that (true|right|correct)|verify (that|this|it)\b", re.I)
-SELF_CORRECTION = re.compile(r"^\W*correction:|\bI should have (checked|verified|read)|\bmy (earlier|first|last) "
-                             r"(answer|reply|message) was wrong|\b(the|its|that) premise was wrong", re.I | re.M)
+SELF_CORRECTION = re.compile(r"^\W*(?:(?:one|two|three|a|another|small|second|my)\s+){0,3}corrections?\b(?! round)"
+                             r"|\bI should have (?:checked|verified|read|caught|flagged|said|told)|\b(?:I|we) (?:was|were) wrong"
+                             r"|\bI (?:had|got) (?:it|that|this) wrong|\bthat was wrong\b|\bmy mistake\b|\bI (?:misread|wrongly)\b"
+                             r"|\bmy (?:earlier|first|last) (?:answer|reply|message) was wrong|\b(?:the|its|that) premise was wrong",
+                             re.I | re.M)
 UNNEEDED_STEP = re.compile(r"\b(?:may|might)? ?(?:not|don'?t) (?:even )?need to (?:sign|log|open|check|reconnect)"
                            r"|\bno (?:sign-in|login|log-in) (?:is )?needed|\btaken the .{0,40}\bstep off your list", re.I)
 EDITS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -432,7 +435,7 @@ def chat_day(path, start, end):
     if closings:  # reply_shape.py owns the count of words (`reply_shape.py kinds`)
         with open(path, "rb") as f:
             f.seek(offset)
-            found = [(kind, words) for iso, kind, words in closings(line.decode("utf-8", "replace") for line in f)
+            found = [(kind, words) for iso, kind, words, _ in closings(line.decode("utf-8", "replace") for line in f)
                      if start <= (_parse_ts(iso) or 0) < end]
         lengths = sorted(words for kind, words in found if kind == "answer")
         out["answers"], out["answerWords"] = len(lengths), lengths[len(lengths) // 2] if lengths else 0

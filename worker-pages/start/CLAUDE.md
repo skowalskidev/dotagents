@@ -5,7 +5,7 @@ Generated from `CLAUDE.md`, `rules/*.md` and `contracts/rule_map.json` by `pytho
 Every rule here binds you as it stands. The rules below are the ones for the whole task. Those of one step are on that step's page.
 
 DO read the page of a step before you start that step, several when the work is of several kinds, once per session and again after a compaction:
-- `~/.agents/worker-pages/plan.md`: before you plan or pick an approach (2.3 KB: proof, mainstream, research, judges, skills)
+- `~/.agents/worker-pages/plan.md`: before you plan or pick an approach (2.9 KB: proof, mainstream, research, judges, skills)
 - `~/.agents/worker-pages/build.md`: before the first edit (4.2 KB: config, proof, commits, worktree, machines, project, learning)
 - `~/.agents/worker-pages/code.md`: before the first edit of code (3.5 KB: hardening, design)
 - `~/.agents/worker-pages/ui.md`: before the first edit of a screen, a style or a template (1.4 KB: ui)
@@ -29,7 +29,8 @@ installing anything that keeps running, and a looser guard on any of these.
 
 - **What this config optimizes**: `~/.agents/KPIS.md`. Do what serves those goals as a whole, said or not; every config change says which one it serves.
 - **Always loaded**: `~/.agents/rules/*.md`, one concern per file. Where a rule stands, it stands once; the detail is in a reference.
-- **Read when the task needs it**, `~/.agents/references/`:
+- **Read when the task needs it**, `~/.agents/references/`, and always before you pick, replace or leave a way of ours: what stands there was
+  decided with him (`research.md` § Source order).
   - at the start: `skill-stack.md` (which skill fits), `research.md` (before a claim, a pick or a plan), `planning-and-tracking.md`, `contracts-and-outcomes.md`
   - building and checking: `code-best-practices.md`, `workflow-loops.md`, `testing-strategy.md`, `browser-debugging.md`, `ios-simulator.md`,
     `screenshot-review.md`, `user-journey-review.md`, `human-pacing.md`, `api-empirical-iteration.md`, `dev-server-hygiene.md`
@@ -61,6 +62,8 @@ Shapes and examples: `references/tldr-report-formats.md` (tldr).
 - Speak when it changes what he knows or must do. A worker's progress is no news for him, but may change the plan;
   a wait on us or on CI is `nothing needed from you`. A turn he did not start gets nothing or one line; a result he
   still waits for stays whole; a failure, a step of his or a moved time: one line each (tldr § Background-event turns).
+  Say at once what was seen on the thing itself. A cause, a count or a verdict whose check still runs is named as open and
+  follows with its result; ordered, merged and planned are said as that, never as done.
 - What waits on him, ready to act on, stands in one
   place at the end, and a status covers all his open PRs by what they do (tldr §§ Needs you, PR inventory); other status is
   about this session's work. An open priority stands on top (tldr § Priority line).
@@ -77,8 +80,8 @@ Shapes and examples: `references/tldr-report-formats.md` (tldr).
   When only he can type it, give one block ready to paste and name the Herdr tab that waits.
 - He may be typing, and a view that moves can put his Enter on a question he never read. Don't change what he is looking at unless his last
   message asked for it; name the tab or path instead, and Herdr tells him.
-- Say what you checked, and start a line you did not check with `guess:`. What drives his call is read this turn and
-  checked twice: he acts on it (`references/research.md` § Verify before answering).
+- Say what you checked, and start a line you did not check with `guess:`. What drives his call is read this turn,
+  and checked once more where it could be wrong: he acts on it (`references/research.md` § Verify before answering).
 - Whatever he may open is one click away, and a PR hand-back shows its status (tldr §§ Links, PR status block).
 
 - A name you propose, or a word of his that differs from the industry's, comes once with the standard term and its source.

@@ -1930,8 +1930,8 @@ def processor_taken(machine, load, task, held):
     level, names = LEVEL_ORDER[task.get('priority') or 'normal'], load.get('active_worker_names') or ()
     lower = {(r.get('task') or {}).get('worker_name') for r in held if r['name'] == machine['name']
              and LEVEL_ORDER.get((r.get('task') or {}).get('priority') or 'normal', 1) > level} & set(names)
-    cores = machine['audit']['hardware']['cores'] * (room(load).get('share') or 1.0)
-    taken = cores * share * (1 - len(lower) / max(working, len(lower), 1))
+    whole = machine['audit']['hardware']['cores']  # the share is measured on all of it, also where we may use only a part
+    cores, taken = whole * (room(load).get('share') or 1.0), whole * share * (1 - len(lower) / max(working, len(lower), 1))
     if taken + (young + 1) * SLOT_CORES <= cores:
         return None
     return 'its processor is taken: work there took %.1f of %.1f cores%s; this starts by itself when one is free' % (
@@ -2368,6 +2368,32 @@ FILLABLE = ('paused', 'queued')
 WHERE = ('any', 'mac')  # mac: iOS/Xcode, phone walks, the Mac's prod or Stripe-test logins; any: code, tests, review
 
 
+CONFIG_JOB = re.compile(r'\bhome[ -]machine config landing\b|\bagent-config-sync\b', re.I)  # only the config's home machine lands it
+
+
+def platform_refusal(machine, platform, brief='', setup=False):
+    """None when this machine may take work that names a platform, else why not. macOS work is iPhone or Xcode work, so a Mac takes
+    it only when its own audit shows the simulator (31 Dec 2026: a second Mac without Xcode matched by its system alone); a landing
+    of this config goes to its home machine. A setup job is about the machine itself, so its system is enough."""
+    audit = machine.get('audit') or {}
+    if platform in (None, 'any'):
+        return None
+    if audit.get('os') != platform:
+        return f'requires {platform}'
+    if platform != 'macos' or setup:
+        return None
+    if CONFIG_JOB.search(brief or ''):
+        import config_home
+        ident = config_home.identity()
+        want = str(ident.get('configHomeHost') or '').split('.')[0].lower()
+        home = (config_home.is_home(ident, platform='darwin')[0] if machine.get('local') else   # this row is a Mac, wherever we run
+                machine['name'].lower() == want if want else not config_home.is_home(ident)[0])
+        return None if home else config_home.REFUSAL
+    if not (audit.get('capabilities') or {}).get('ios-simulator'):
+        return 'no iPhone simulator there: ' + host_platform.REASONS['ios-simulator']
+    return None
+
+
 def queue_fits(row, machine):
     """None when this machine may take the queue row, else why not: a pin to another machine, a Mac-only row on a
     machine whose audit is not macOS, or a boundary the machine does not run. fill and work_queue.py both use it."""
@@ -2379,13 +2405,12 @@ def queue_fits(row, machine):
             return row[why][machine['name']]
     if row.get('constraints_pending'):
         return row['constraints_pending']
-    platform = row.get('platform')
-    if platform and platform != 'any' and (machine.get('audit') or {}).get('os') != platform:
-        return f'requires {platform}'
+    if why := platform_refusal(machine, row.get('platform'), row.get('brief')):
+        return why
     if row.get('machine') not in (None, machine.get('name')):
         return 'pinned to %s' % row['machine']
-    if row.get('where') == 'mac' and (machine.get('audit') or {}).get('os') != 'macos':
-        return 'Mac-only (iOS/Xcode, phone walk or a Mac-held login)'
+    if row.get('where') == 'mac' and (why := platform_refusal(machine, 'macos', row.get('brief'))):
+        return 'Mac-only (iOS/Xcode, phone walk or a Mac-held login): ' + why
     if row.get('boundary') and machine.get('boundary') and row['boundary'] not in allowed_boundaries(machine):
         return '%s machine does not run %s tasks' % (machine['boundary'], row['boundary'])
     return None

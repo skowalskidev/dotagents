@@ -896,6 +896,28 @@ def simulator_pressure():
         raise ProbeFailed("host load probe failed; defer simulator work") from exc
 
 
+def other_account_simulator():
+    """Whether another account of this Mac runs a simulator: simctl lists only our own. Reads user number and program name only."""
+    try:
+        text = host_fixture("accounts", "")
+        if text is None:
+            result = capacity_probe(["/bin/ps", "-axo", "uid=,comm="], capture_output=True, text=True, timeout=5, check=False)
+            if result.returncode:
+                raise ValueError("ps failed")
+            text = result.stdout
+        rows = [line.split(None, 1) for line in text.splitlines() if line.strip()]
+        return any(int(row[0]) != os.getuid() and os.path.basename(row[-1].strip()) == "launchd_sim" for row in rows)
+    except (OSError, subprocess.TimeoutExpired, ValueError, UnicodeError) as exc:
+        raise ProbeFailed("process probe failed; defer simulator work") from exc
+
+
+def wait_for_other_accounts():
+    """Two simulators do not fit beside each other on a shared Mac, and a person goes first (31 Dec 2026)."""
+    if other_account_simulator():
+        raise cap_busy("simulator", "simulator deferred: another account on this Mac runs one, and people go first; it can start "
+                       "once that one is shut down", "another account's simulator")
+
+
 def cpu_idle_percent():
     """Current CPU idle % from iostat's second one-second sample, never its uptime average
     (host_platform.mac_idle_percent, the one reader, run through the bounded capacity probe)."""
@@ -1222,6 +1244,7 @@ def claim_sim(root, udid, owner, keep_previous=False):
     if not UDID.fullmatch(udid) or not OWNER.fullmatch(owner):
         raise GateError("claim-sim needs a UUID simulator ID and a safe owner label")
     require_simulator_host()
+    wait_for_other_accounts()
     udid = udid.upper()
     warning = copied_owner_warning(root, owner)
     if warning:
@@ -2441,6 +2464,7 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         raise GateError("simulator must be a UDID")
     if simulator is not None:
         require_simulator_host()
+        wait_for_other_accounts()
     if bridge_paths(root) and not allow_bridge:
         raise GateError("legacy lock bridge is active; use foreground run so its lock remains held")
     if admission is None:  # run_command asked before it took any lock
@@ -2554,8 +2578,8 @@ def rooms(root, own=None):
     return out
 
 
-def ask_room(root, kind, owner, gib=None, cores=None):
-    """A run's own record. What it needs comes from measured runs of its kind (finish_time.need). When the same step waited until a
+def ask_room(root, kind, owner, gib=None, cores=None, step=None):
+    """A run's own record. What it needs comes from measured runs of its very command (finish_time.need). When the same step waited until a
     moment ago and gave up or was killed, it takes that place in the line back."""
     import finish_time
     asked, what = time.time(), "%s by %s" % (kind, owner)
@@ -2570,7 +2594,7 @@ def ask_room(root, kind, owner, gib=None, cores=None):
                     break
         except (OSError, ValueError, KeyError):
             continue
-    need = (gib, cores) if gib else finish_time.need(kind, root / "telemetry.jsonl")
+    need = (gib, cores) if gib else finish_time.need(kind, root / "telemetry.jsonl", step)
     return {"path": root / (ROOM_PREFIX + secrets.token_hex(8)), "fd": None, "row": {"asked": asked, "gib": need[0], "cores": min(need[1], os.cpu_count() or 1), "rank": 2,
                                             "runs": False, "pid": os.getpid(), "what": what}}
 
@@ -3209,7 +3233,7 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
     share = step_share(root, command, owner, level)  # asked again at every try: "this first" moves a waiting run up
     if "room" not in metrics:
         import finish_time
-        metrics["room"] = ask_room(root, finish_time.kind_of(command), owner)
+        metrics["room"] = ask_room(root, finish_time.kind_of(command), owner, step=finish_time.step_of(command, os.getcwd()))
     metrics["room"]["row"]["rank"] = ROOM_RANK[share[0]]
     admission = {"room": metrics["room"]}
     token = acquire(root, owner, os.getpid(), simulator, child_pending=True, allow_bridge=True,
@@ -3445,7 +3469,7 @@ def run_estimate(root, command, owner=None):
         expected = finish_time.expected_run(command, root / "telemetry.jsonl")
         import machine_allocator
         place = machine_allocator.item_place(machine_allocator.read_hold(), os.getcwd(), **step_words(command, owner))[0]
-        return dict({"kind": finish_time.kind_of(command)}, **({"expected_seconds": expected} if expected else {}),
+        return dict({"kind": finish_time.kind_of(command), "step": finish_time.step_of(command, os.getcwd())}, **({"expected_seconds": expected} if expected else {}),
                     **({"place": place} if place is not None else {}))
     except Exception:  # noqa: BLE001 - an estimate never costs the run its row
         return {}

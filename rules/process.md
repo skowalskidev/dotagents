@@ -61,6 +61,13 @@ access or irreversible data; never repeat an unchanged ask on a wake.
   (`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user`); send each money, access or data call,
   and each verdict Simon acts on, to `references/research.md` § Independent judges, one judge per provider.
 
+## Act only on what is shown
+
+Right comes before quick: a wrong cause acted on costs him work that was fine. A guess, yours or another agent's, leads to a check, never to a change,
+a limit, a stop, a revert or a message. Look first at exactly what would prove it wrong; two things that happen together are a lead, not a cause.
+Still open: say so, leave things as they are and measure. Where waiting loses money, data or access, end the harm with the smallest step that can be
+taken back (`references/research.md` § Act only on what is shown).
+
 ## Fix the CLASS of failure
 
 He reports one instance; repair the cause for all of them, shown by logs or data, and see it gone on the live surface. Look at every place the
