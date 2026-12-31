@@ -20,7 +20,7 @@ on = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(on)
 
 MAC = {"os": "macos", "me": "agents", "system": "macOS 27.1", "xcode": "27.3", "free": "300", "sleep": "0", "power": "1", "auto": "agents",
-       "entry": "yes", "github": "yes", "claude": "yes", "codex": "yes", "first": "yes"}
+       "entry": "yes", "github": "yes", "claude": "yes", "codex": "yes", "first": "yes", "rights": "yes"}
 NOW = ("27.3", "26.6", 3.1)
 KEY = "github_pat_" + "a" * 30
 
@@ -30,9 +30,11 @@ class OwnersList(unittest.TestCase):
         with mock.patch.object(on, "store", return_value=NOW):
             text = on.owner("macos", key="ssh-ed25519 AAAA us", xcode=True)
         for part in ("macOS to 26.6", "Xcode 27.3", "Standard user", "Remote Login", "AllowUsers", "ssh-ed25519 AAAA us", "sleep 0 autorestart 1",
-                     "Tailscale", "Automatically log in", "Whoever stands at the Mac", "with FileVault off", "comes back by itself after a restart", "On: the disk is", "what else runs"):
+                     "Tailscale", "Automatically log in", "whoever stands at it", "works again by itself after a restart", "On: the disk is", "what else runs",
+                     "NOPASSWD", "a rule our agents follow", "sudo rm /etc/sudoers.d/90-agent-all"):
             self.assertIn(part, text)
         self.assertLess(text.index("Update macOS"), text.index("Standard user"), "the longest step goes first")
+        self.assertLess(text.index("nothing in the machine enforces it"), text.index("sudo bash -c"), "what it allows is read before it is pasted")
         self.assertNotIn("\u2014", text)
 
     def test_the_paste_blocks_are_valid_shell_and_let_our_user_past_an_existing_allowusers_line(self):
@@ -41,15 +43,21 @@ class OwnersList(unittest.TestCase):
             self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True).stderr, "", system)
         inner = on.BLOCK["linux"].split("'")[1] % {"user": "agents", "key": "ssh-ed25519 AAAA us"}
         with tempfile.TemporaryDirectory() as tmp:
-            home, conf = Path(tmp, "home"), Path(tmp, "conf")
-            home.mkdir(), conf.mkdir()
+            home, conf, rules = Path(tmp, "home"), Path(tmp, "conf"), Path(tmp, "rules")
+            home.mkdir(), conf.mkdir(), rules.mkdir()
             fake = (f"id() {{ :; }}; getent() {{ echo agents:x:1:1::{home}:/bin/bash; }}; chown() {{ :; }}; loginctl() {{ :; }}; systemctl() {{ :; }}\n"
-                    'sshd() { echo "allowusers $ALLOWED"; }\n')
+                    'sshd() { echo "allowusers $ALLOWED"; }; visudo() { [ "$1" != -cf ] || [ "${RULE:-}" != bad ]; }\n')
+            inner = inner.replace("/etc/ssh/sshd_config.d", str(conf)).replace("/etc/sudoers.d", str(rules))
+            env = {**os.environ, "ALLOWED": "agents"}
+            wrong = subprocess.run(["bash", "-c", fake + inner], capture_output=True, text=True, env={**env, "RULE": "bad"})
+            self.assertEqual((wrong.returncode, list(rules.iterdir())), (1, []), "a rule that visudo refuses is never put in")
             for allowed, added in (("ann", True), ("ann agents", False)):
                 (conf / "050-agents.conf").unlink(missing_ok=True)
                 for _ in range(2):  # a second paste changes nothing
-                    subprocess.run(["bash", "-c", fake + inner.replace("/etc/ssh/sshd_config.d", str(conf))], check=True, capture_output=True, env={**os.environ, "ALLOWED": allowed})
+                    subprocess.run(["bash", "-c", fake + inner], check=True, capture_output=True, env={**env, "ALLOWED": allowed})
                 self.assertEqual((conf / "050-agents.conf").exists(), added, allowed)
+            rule = rules / "90-agent-all"
+            self.assertEqual((rule.read_text(), rule.stat().st_mode & 0o777, len(list(rules.iterdir()))), ("agents ALL=(ALL) NOPASSWD: ALL\n", 0o440, 1))
             keys = home / ".ssh/authorized_keys"
             self.assertEqual((keys.read_text(), keys.stat().st_mode & 0o777), ("ssh-ed25519 AAAA us\n", 0o600))
 
@@ -70,6 +78,8 @@ class Check(unittest.TestCase):
         self.assertIn("macOS to 26.6", self.left(system="macOS 26.3.1")["Xcode"][1], "an Xcode that this macOS can't run is not done")
         self.assertNotIn("Update", self.left(xcode="")["Xcode"][1], "a macOS that fits is not asked for again")
         self.assertEqual({k: v[0] for k, v in self.left(first=None).items()}, {"Claude's first start": "AGENTS"}, "the first job would stop at its first page")
+        self.assertEqual(self.left(rights=None)["we install what we need ourselves"][0], "OWNER")
+        self.assertEqual([self.left(beside="com.acme.phone", limits=l)["runs beside us, leave it alone"][0] for l in (None, "yes")], ["AGENTS", "NOTE"], "others' programs are named where every chat reads them")
         self.assertEqual(self.left(entry="waits"), {}, "the entry is in place; it runs at the next login")
         self.assertEqual(self.left(auto=None, early="yes"), {}, "tailscaled starts before a login, so nobody is asked for an automatic one")
 

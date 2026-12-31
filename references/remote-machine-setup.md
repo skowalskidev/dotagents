@@ -145,14 +145,22 @@ DO run the setup in this order, and prepare all of it before a person is called:
    its workers' reports and records go through the home Mac, which collects them every few minutes (`session-reaper.py` `relay_lost`).
 TEST: `check` on a finished machine shows no OWNER and no AGENTS line, and `signin` on it says `Already done.` four times and asks nothing.
 
-**A Mac for agents.** Two ways bring it back after a restart. With the open-source `tailscaled` nobody logs in: it starts with the Mac, and our
-connection starts Herdr's core (seen 2026-12-31, 98 s after the boot); [Tailscale recommends it](https://tailscale.com/kb/1065/macos-variants) only for
-unattended Macs that an experienced administrator looks after. Tailscale's app and Herdr's start entry, a LaunchAgent, both wait for a login, so
-beside the app the Mac needs automatic login ([GitLab Runner advises the same](https://docs.gitlab.com/runner/install/osx/)), which works only with
-FileVault off ([Apple](https://support.apple.com/en-us/102316)). FileVault is the owner's choice, never switch it off for us, and from macOS 26.4 on
-its first setup [turns it on by default](https://support.apple.com/guide/deployment/manage-filevault-with-device-management-dep0a2cb7686/web): with it on,
-a person's password brings the Mac back after each restart, there or with `ssh` from its own network (`man apple_ssh_and_filevault`). Name the machine after its tailnet name; `hostname -s` can be just `Mac`.
-Write `configHomeHost` into its `identity.local.json` first, else that Mac counts as the config's home.
+**A Mac for agents.** `machine_onboard.py owner --os macos` is its whole list; what a person gives there comes first and once:
+- **Administrator rights by their own hand:** the paste block writes the same `sudo` rule as `dotfiles/set-up-once.py`, read by `visudo` first. Afterwards we do the rest
+  ourselves: `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`, `sudo xcodebuild -license accept`, `sudo xcodebuild -runFirstLaunch`,
+  `sudo xcodebuild -downloadPlatform iOS`, `sudo DevToolsSecurity -enable`, `sudo dseditgroup -o edit -a <user> -t user _developer` (each done on the shared Mac mini, 2026-12-31).
+- **Coming back after a restart:** automatic login for the agents' user, which needs that user's password and FileVault off ([Apple](https://support.apple.com/en-us/102316)).
+  FileVault is the owner's choice, never switch it off for us; from macOS 26.4 its first setup
+  [turns it on by default](https://support.apple.com/guide/deployment/manage-filevault-with-device-management-dep0a2cb7686/web), and a person's password then brings the Mac back
+  (`man apple_ssh_and_filevault`). The open-source `tailscaled` starts before any login, and our connection then starts Herdr's core (98 s after a boot);
+  [Tailscale recommends it](https://tailscale.com/kb/1065/macos-variants) for unattended Macs. Its app and Herdr's start entry, a LaunchAgent, wait for the login.
+- **What others run there:** with `sudo`, leaving it alone is only a rule. Write it as one sentence into `offLimits` of that machine's `identity.local.json`, before
+  the first job; every chat and worker there gets it at its start. TEST: a fresh Claude and a fresh Codex chat name it.
+- **What stays a person's, for good:** a macOS update, which a [volume owner](https://support.apple.com/guide/deployment/use-secure-token-bootstrap-token-and-volume-dep24dbdcf9e/web)
+  authorizes with their password (it need be no administrator), a login that ended, a real iPhone, and FileVault.
+
+Name the machine after its tailnet name; `hostname -s` can be just `Mac`. Write `configHomeHost` into its `identity.local.json` first, else that Mac counts as the config's home.
+Work folders there stand under a folder whose name ends in `.noindex` (`worktrees.noindex/`): Spotlight took 4 of 10 cores for copies of `node_modules`. TEST: `mdfind` finds no file of it.
 
 ### After setup: agents work without a password
 
@@ -185,9 +193,9 @@ TEST: preflight on a provisioned fixture uses only read-only policy listing, nev
 refresh or a privileged action, and prints no root-script line when the exact reboot grant is present;
 `remote-box-sudo.sh --check` never invokes sudo, even when a prerequisite is missing.
 
-**The one exception is the human's own hand: `dotfiles/set-up-once.py`, which only the human runs, gives the agents' account of a server
+**The one exception is a person's own hand: `dotfiles/set-up-once.py`, which only the human runs, or the owner's paste block gives the agents' account
 `sudo` without a password (`/etc/sudoers.d/90-agent-all`, checked by `visudo` first), because each password asked for later stopped work
-there.** DON'T write, copy or widen that file from an agent's run. Such a server holds no copy of members' data, no key that changes
+there.** DON'T write, copy or widen that file from an agent's run. Such a machine holds no copy of members' data, no key that changes
 production and none of the human's private logins, since whoever takes over an agent there owns it. The key that only reads production stays:
 agents there work with it. TEST: `python3 dotfiles/set-up-once.py --check` names a server
 without it, and undo is deleting the file.
@@ -706,6 +714,11 @@ worktree or change the live checkout to make a fixture pass.
 7e. **The shared work database:** `python3 ~/.agents/bin/config_db_setup.py check <profile>` on the box prints `PASS` for `each login connects`. Its login is a
    step of the human's one sitting (`dotfiles/set-up-once.py`; the way itself: `references/config-database.md` § Logins of its own for each machine).
    A message and a task from the box arrive in seconds.
+7f. **What other pages ask of each machine:** the plans and their order (`references/usage-limits.md`, `~/.config/agents/subscriptions.local.json`); `machine_needs.py check` (program
+   links, browsers, test image, Codex release); the machine in the fleet view (`references/machine-monitoring.md`) and in `login_ends.py list` with its logins.
+   Only on a machine of the human's own, with an encrypted disk: the role that reads production (`references/connectors-setup.md`), the key of forwarded words
+   (`decision_ledger.py relay-key-sync`), and the shared record and queue (`references/config-database.md`), which need the whole set of logins.
+   A shared machine has none of the three: it asks the home machine with a `DATA REQUEST:`. The table names each as absent on purpose.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".
 
 DO save raw receipts before deleting a verification checkout: exact source HEAD, command, exit code,
