@@ -966,5 +966,67 @@ def test_the_watch_starts_a_due_health_pass():
 
 test_the_watch_starts_a_due_health_pass()
 
+
+def test_a_report_asks_the_watch_for_a_pass():
+    # 31 Dec 2026: a report claimed the next row for its own chat, which never started it; the watch had to start the pass instead.
+    import threading
+    import time
+    from unittest import mock
+    import machine_allocator
+    with tempfile.TemporaryDirectory() as d, mock.patch.object(machine_allocator,'registry_path',return_value=Path(d).resolve()/'fleet.json'):
+        root=Path(d).resolve()
+        _,directory=machine_allocator.event_session(root,'sid')
+        directory.mkdir(parents=True)
+        (directory/'subscription').write_text(str(root))
+        check((wake_engine.watched_root(),wake_engine.ask_pass())==('',False),'nobody watches: the report hands its row out itself')
+        (directory.parent/'observation-owner').write_text(directory.name)
+        (directory/'observation.json').write_text(json.dumps(dict(watch='a'*32,epoch=time.time(),interval_s=60,grace_s=1,parts=['workers'],parent='t1',birth=10)))
+        os.mkfifo(directory/'observation-wake')
+        check((wake_engine.watched_root(),wake_engine.ask_pass(),(directory/'queue-asked').exists())==('',False,False),'a watch that ended does not listen')
+        passes,said=[],[]
+        def place(_root,sid,_state,due):
+            passes.append((time.monotonic(),sid))
+            if len(passes)==1:
+                return None   # a pass still runs: the ask stays
+            (directory/'subscription').unlink()
+            return True
+        def report():
+            while not (seen:=wake_engine.watched_root()):
+                time.sleep(.02)
+            said.extend([seen,time.monotonic(),wake_engine.ask_pass()])
+        other=threading.Thread(target=report)
+        other.start()
+        real=wake_engine.select.select
+        with mock.patch.object(machine_allocator,'event_leader',return_value=True), mock.patch.object(wake_engine,'observer_parent',return_value='t1'), \
+             mock.patch.object(wake_engine,'record_fleet'), mock.patch.object(wake_engine,'fleet_tick'), mock.patch.object(wake_engine,'request_queued_placement',side_effect=place), \
+             mock.patch.object(wake_engine.select,'select',side_effect=lambda r,w,x,t:real(r,w,x,min(t,.5))), \
+             mock.patch.object(wake_engine,'keep_relaying'), mock.patch.object(wake_engine,'newer_code',return_value=False):
+            wake_engine.fleet_command('fleet-watch',root,'sid')
+        other.join(5)
+        check(said[0]==str(root) and said[2] is True,f'a watch that listens takes the ask: {said}')
+        check([sid for _,sid in passes]==['sid']*2 and passes[0][0]-said[1]<.4,f'it asks for the pass at once, and again when one still ran: {passes}, {said}')
+        check(not (directory/'queue-asked').exists(),'one ask is one pass')
+
+test_a_report_asks_the_watch_for_a_pass()
+
+
+def test_the_clock_sees_a_claim_nobody_started():
+    from unittest import mock
+    import machine_allocator
+    import work_queue
+    claim=dict(state='running',decision_id='d',worker=None,label='x',started_at=1000)
+    cases=[(claim,1000+work_queue.HAND_CLAIM_S,1),(claim,1100,0),(dict(claim,worker='t2'),9000,0),(dict(claim,launch_attempted=True),9000,0),(dict(claim,state='queued'),9000,0)]
+    for row,now,want in cases:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(machine_allocator,'registry_path',return_value=Path(d)/'fleet.json'), \
+             mock.patch.object(machine_allocator,'read_parked',return_value=[row]), mock.patch.object(machine_allocator,'read_quiet',return_value={}), \
+             mock.patch.object(work_queue,'tell_late'), mock.patch.object(work_queue,'now_ts',return_value=now), mock.patch('subscription_switch.pending_sleep_handover',return_value=False), \
+             mock.patch.object(wake_engine,'request_queued_placement',return_value=True) as asked:
+            directory=machine_allocator.event_session(Path(d),'sid')[1]
+            directory.mkdir(parents=True)
+            wake_engine.dispatch_subscribed_work(Path(d),'sid',{},300,directory,{})
+            check(asked.call_count==want,f'{row} at {now}: {asked.call_count} passes')
+
+test_the_clock_sees_a_claim_nobody_started()
+
 print("ok" if not FAILURES else f"{len(FAILURES)} failure(s)")
 sys.exit(1 if FAILURES else 0)

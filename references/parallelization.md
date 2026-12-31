@@ -954,8 +954,11 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   2026-12-22 while it re-read a 169 MB log per held row, and 78 launch lines of which none was runnable).
 - **DO place the next item across the fleet when a worker reports done, ready or blocked.** The
   `work_queue.py hook` (UserPromptSubmit) reads every `<hc>` report, records it and injects `QUEUE NEXT`
-  lines. The hook preserves its 5-second read budget by emitting the explicit next command; fleet
-  probes run in that command, before `send:`, `resume:` or `launch:`. A fresh worker uses
+  lines for what only a live chat goes on with: `send:` for the worker's own follow-up, `resume:` for paused work; the hook keeps its
+  5-second read budget by printing the `next` command that does the probes. A new start is never claimed for a chat: a report, `next` and
+  `check --apply` leave it queued and ask the fleet's watch for a pass, which starts it (31 Dec 2026: a claim printed into a chat that was
+  compacted 49 s later never started). `launch:` stays only where no watch runs, for a row of a project the watch doesn't serve and for a stalled worker's follow-up. A claim
+  nobody started is taken up by the next pass, after 10 minutes also with nothing else queued. A start by hand uses
   `work_queue.py launch --claim <decision-id>`; it rechecks the original constraints, reserves once,
   launches through `worker_launch.py` and binds the actual address. A proven pre-launch failure
   returns its row to queued; an uncertain native start retains its claim until native inventory
