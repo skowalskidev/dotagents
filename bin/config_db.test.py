@@ -256,6 +256,31 @@ class Real(unittest.TestCase):
         self.assertEqual((self.sql(count), self.sql(count, "other")), (mine, theirs))
         self.assertEqual([r["title"] for r in self.good("read", "task_open", "area=pick")["rows"]], ["in theirs"])
 
+    def test_the_one_list_travels_only_when_it_changed_and_is_never_an_old_one(self):
+        """31 Dec 2026: every pass of the watcher fetched all of it, 300 MB a day, and nearly every answer was the one before."""
+        import priorities
+        read = lambda folder="mine": [r["title"] for r in priorities.read(self.tmp / folder) if r["area"] == "travels"]  # noqa: E731
+        sizes = lambda profile="personal": [size for size, _, who in db.reads(profile, 0) if who == "priorities.ranked"]  # noqa: E731
+        one = self.good("do", "task_add", "title=" + "one " * 60, "area=travels")["id"]
+        self.assertEqual((read(), read()), (["one " * 60], ["one " * 60]))
+        whole, same = sizes()
+        self.assertTrue(same < 100 < 500 < whole, sizes())
+        self.sql(f"update config.task set title = 'two' where id = '{one}'")
+        self.assertEqual((read(), len(sizes())), (["two"], 3), "what another machine wrote is there at the next call")
+        copies = list((self.state / "personal" / "answers").iterdir())
+        self.assertEqual(([oct(c.stat().st_mode)[-3:] for c in copies]), ["600"], "all chats share one, and only this user reads it")
+        for broken in ("{", "[]", '{"mark": "x"}'):
+            copies[0].write_text(broken)
+            self.assertEqual(read(), ["two"], broken)
+        self.assertGreater(min(sizes()[3:]), 500, "a broken copy is read anew")
+        os.chdir(self.tmp / "theirs")
+        self.good("do", "task_add", "title=theirs", "area=travels")
+        self.assertEqual((read("theirs"), sorted(read())), (["theirs"], ["theirs", "two"]))
+        self.assertNotIn("theirs", copies[0].read_text(), "each profile's copy lies in its own folder")
+        self.connect(port=1)
+        with self.assertRaises(priorities.db.Away):
+            read()
+
     def test_ten_tasks_typed_in_a_minute_stand_in_order_and_start_once_their_lead_queued_them(self):
         """Simon, 31 Dec 2026: "so that I can just throw tasks at you and you [queue] them in the correct priority order". From his words over the
         lead's one line to the start: the real list, the real queue, a machine with room for three."""
