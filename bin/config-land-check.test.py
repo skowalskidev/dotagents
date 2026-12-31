@@ -1838,6 +1838,49 @@ def test_a_landing_that_rechecks_waits_for_no_other_suite():
                     pass
     check("landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner), landing_first():" in SCRIPT.read_text(),
           "landing first: main() no longer re-checks as the first one")
+    first = SCRIPT.read_text().split("with landing_first():", 1)[1].lstrip(" #").split("\n")[1]
+    check("validate(root, args.remote, args.reviewed, base)" in first, f"landing first: its first run waits behind a --check: {first}")
+
+
+def test_a_check_of_a_head_its_branch_has_left_stops():
+    """31 Dec 2026: such a check kept a server for 16 minutes, and the landing of the same branch stood behind it."""
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGENT_LAND_HEARTBEAT_S="0.05"), patch.object(mod.os, "kill") as stop, \
+            contextlib.redirect_stderr(io.StringIO()) as said:
+        root = Repo(tmp).config
+        head = git(root, "rev-parse", "HEAD")
+        mod.stop_when_outdated(str(root), head)
+        time.sleep(0.5)
+        check(not stop.called, "a check of the branch's own head was stopped")
+        git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "next")
+        until = time.monotonic() + 20
+        while not stop.called and time.monotonic() < until:
+            time.sleep(0.05)
+        check(stop.call_args and stop.call_args.args == (os.getpid(), mod.signal.SIGTERM) and f"HEAD moved on from {head[:12]}" in said.getvalue(),
+              f"an outdated check goes on: {stop.call_args} {said.getvalue()}")
+
+
+def test_a_run_on_a_server_ends_when_its_lander_is_gone():
+    """31 Dec 2026: a stopped check left 34 processes on a server. ssh closes the pipes there, and nothing looked at them."""
+    if not Path("/proc/self/stat").exists():
+        return  # the servers run Linux, and their script reads /proc
+    import machine_allocator
+    with tempfile.TemporaryDirectory() as raw:
+        repo, home, shim = Repo(raw), Path(raw) / "server", Path(raw) / "ssh"
+        home.mkdir()
+        git(raw, "clone", "--quiet", str(repo.config), str(home / ".agents"))
+        shim.write_text(f"#!{sys.executable}\nimport os, subprocess, sys\n"
+                        "sys.exit(subprocess.run(['/bin/bash', '-c', sys.argv[-1]], capture_output=len(sys.argv[-1]) > 500, start_new_session=True, "
+                        "env=dict(os.environ, HOME=os.environ['FIXTURE_HOME'])).returncode)\n")  # the long one is the suite
+        shim.chmod(0o755)
+        kept = Path(raw) / "temp"
+        with patch.dict(os.environ, FIXTURE_HOME=str(home), STUB_SUITE_SLEEP="90", STUB_SUITE_TMP=str(kept)), patch.object(mod, "REMOTE_TICK_S", 0.2), \
+                patch.object(machine_allocator, "ssh_argv", return_value=[str(shim)]), contextlib.redirect_stderr(io.StringIO()):
+            check(mod.server_suite(str(repo.config), "server", [], 6) is None, "the lander was not cut off")
+        folder = Path(kept.read_text().split()[-1]).parent if kept.exists() else None
+        until = time.monotonic() + 30
+        while folder and folder.exists() and time.monotonic() < until:
+            time.sleep(0.2)
+        check(folder and not folder.exists(), f"the suite runs on with nobody to read it: {folder}")
 
 
 LEASE_HOLDER = """import importlib.util, sys, time
@@ -3123,7 +3166,9 @@ def main():
              test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs, test_a_part_that_never_reached_its_checks_runs_once_more_at_github,
              test_a_failure_that_shows_a_key_hides_it_on_the_runner_and_keeps_the_run,
              test_github_runs_the_exact_commit_and_its_branch_is_deleted, test_github_without_a_selection_runs_the_whole_catalog_and_one_red_part_is_red,
-             test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_finished_run_is_read_again_after_a_failed_read, test_a_green_run_thrown_away_says_why, test_a_criterion_named_twice_is_a_whole_result, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,
+             test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_finished_run_is_read_again_after_a_failed_read,
+             test_a_green_run_thrown_away_says_why, test_a_check_of_a_head_its_branch_has_left_stops,
+             test_a_run_on_a_server_ends_when_its_lander_is_gone, test_a_criterion_named_twice_is_a_whole_result, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,
              test_nothing_is_pushed_that_may_not_be_public, test_a_landing_reads_each_commit_and_stops_without_the_list_of_names,
              test_a_merge_of_main_is_read_against_main_and_a_clean_commit_is_read_once, test_github_comes_first_then_the_machines_and_it_can_be_left_out,
              test_a_runner_runs_its_share_of_the_commit_it_was_given, test_logs_that_hold_something_private_are_deleted_and_count_as_no_result,

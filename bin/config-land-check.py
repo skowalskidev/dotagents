@@ -515,7 +515,8 @@ _LANDING_FIRST = False  # this process holds the landing lock and re-checks a mo
 
 @contextlib.contextmanager
 def landing_first():
-    """Mark this process as the landing: every finished branch waits behind it, so its suites go first (suite_level)."""
+    """Mark this process as the landing: every finished branch waits behind it, so its suites go first (suite_level). On 31 Dec 2026 only
+    its last re-check did, and a landing stood 12 minutes behind an outdated check of its own branch."""
     global _LANDING_FIRST
     _LANDING_FIRST = True
     try:
@@ -1655,12 +1656,6 @@ def scope_of(root, base, head, bodies=""):
     return (sorted(changed_files(root, base, head)),)
 
 
-def check_branch(root, remote, base):
-    """--check, before the branch joins the queue: its texts, then the criteria it affects, on its own tree. The
-    pass is recorded, so the queued landing runs them again only when merging main changed the tree."""
-    if git(root, "status", "--porcelain", "--untracked-files=no"):
-        fail("tracked changes are uncommitted; commit them so the checks run on HEAD")
-    git(root, "fetch", "--quiet", remote, "main")
 def stop_when_outdated(root, head):
     """A check of a head that its branch has left could only end with "HEAD moved": it stops at once and frees the machine."""
     import threading
@@ -1673,18 +1668,24 @@ def stop_when_outdated(root, head):
     threading.Thread(target=watch, daemon=True).start()
 
 
+def check_branch(root, remote, base):
+    """--check, before the branch joins the queue: its texts, then the criteria it affects, on its own tree. The
+    pass is recorded, so the queued landing runs them again only when merging main changed the tree."""
+    if git(root, "status", "--porcelain", "--untracked-files=no"):
+        fail("tracked changes are uncommitted; commit them so the checks run on HEAD")
+    git(root, "fetch", "--quiet", remote, "main")
     head, start = git(root, "rev-parse", "HEAD"), git(root, "merge-base", "HEAD", base)
     if show_receipts(root, start):
         fail("a private detail, a picture or another binary file would become public (above)")
     secret_scan(root, start, head)
     affected, = scope_of(root, start, head)
+    stop_when_outdated(root, head)
     if os.environ.get("AGENT_LAND_PRELAND") != "full" and affected_pass(root, tree_of(root), affected):
         note(f"affected criteria already passed on {head[:12]}; not run again")
         return 0
     contract_suite(root, tree_of(root), affected=affected)
     if git(root, "rev-parse", "HEAD") != head:
         fail("HEAD moved while the checks ran")
-    stop_when_outdated(root, head)
     record_affected_pass(root, tree_of(root), affected)
     note(f"checked {head[:12]}: ready to queue")
     return 0
@@ -2502,7 +2503,8 @@ def main():
     owner = {"root": root, "branch": git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False)}
     git(root, "fetch", "--quiet", args.remote, "main")
     git(root, "rev-parse", "--verify", base)
-    head, digest, validated_main = validate(root, args.remote, args.reviewed, base)
+    with landing_first():  # the queue lands one at a time: neither a --check nor a follow-up run keeps it waiting for a machine
+        head, digest, validated_main = validate(root, args.remote, args.reviewed, base)
     note(f"validated {head[:12]} against {args.remote}/main {validated_main[:12]} without the lock")
     if not github_first(root) and suite_host() is None:
         yield_to_priority()  # admission before the landing lock: its re-check never yields under it
