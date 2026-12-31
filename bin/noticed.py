@@ -33,7 +33,7 @@ LIMITS = {"long-answers": ("answers to him", 0), "missing-links": ("replies with
           "asked-again": ("asks he had to type again", 0.02), "late-merges": ("merges he ordered, repeated or open over 2 h", 0),
           "lost-orders": ("merge orders he typed that left no row", 0),
           "open-records": ("open asks, follow-ups and promises without an owner, without a deadline or past it, or closed without proof", 0),
-          "wrong-machine": ("workers started where the work ends clearly later than on another machine with room, or on one that does not fit", 0),
+          "wrong-machine": ("workers started on another machine than the first in the order, or on one that does not fit", 0),
           "calm-beside-work": ("minutes a calm machine stood beside work that only waited for room", 0.007),
           "owner-bypassed": ("orders between agents that went past the owner of that decision", 0),
           "misjudged-runs": ("heavy steps that took over twice what the load balancer expected", 0.25)}
@@ -41,7 +41,7 @@ LIMITS = {"long-answers": ("answers to him", 0), "missing-links": ("replies with
 BALANCER = ("wrong-machine", "calm-beside-work", "misjudged-runs")
 ANSWER_MEDIAN = 60  # words; the target for a direct answer (references/tldr-report-formats.md § Reply shape)
 SHOWN_S = 600  # the first lines of a reply can be on his screen this long before it is saved
-LATER, FEW = 1.25, 8  # an estimate a quarter later is clear; under eight judged runs say nothing
+FEW = 8  # under eight judged runs say nothing
 
 
 def guard():
@@ -186,8 +186,7 @@ def late_merges(days, now):
 
 
 def wrong_machine(days, now, path):
-    """Workers started where the estimate said clearly later than on another machine with room (bin/finish_time.py), or on
-    a machine that does not fit their work."""
+    """Workers started on another machine than the first in the order (machine_allocator.place), or on one that does not fit their work."""
     missed = total = 0
     with open(path, encoding="utf-8", errors="replace") as lines:
         for line in lines:
@@ -200,9 +199,7 @@ def wrong_machine(days, now, path):
             if row.get("t") != "placement" or row.get("phase") != "started" or (row.get("epoch") or 0) < now - days * DAY:
                 continue
             total += 1
-            soonest = row.get("soonest_s")
-            missed += row.get("platform_receipt_matches") is False or bool(
-                soonest and (row.get("finish_s") or 0) > LATER * soonest)
+            missed += row.get("platform_receipt_matches") is False or row.get("first") not in (None, row.get("machine"))
     return missed, total
 
 
