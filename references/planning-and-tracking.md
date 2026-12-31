@@ -91,8 +91,8 @@ been built, some has been made irrelevant by other work, and some was always wro
 - **Read the real code for each one before scheduling it**, and give a verdict per ticket: still
   needed as written · partly done (say which part) · already solved elsewhere · obsolete.
 - **DO re-verify an existing PR or ticket against today's base AND today's production data,
-  unprompted, before any more work on it:** when a session resumes it, the base moved since its last
-  push, or a deploy landed in its area. Read the problem's production signal read-only over a recent
+  unprompted, before any more work on it:** when a session takes up more work on it, at the latest on
+  his merge word. A moved base alone starts nothing. Read the problem's production signal read-only over a recent
   window since the last deploy (the refusal, error or empty result it fixes, counted with its
   denominator; `/sk:ship-verify-with-prod-data` owns the reads), and say whether real users reach the
   state or only tests and seeded data do. Then give the verdict above per part, list what the PR still

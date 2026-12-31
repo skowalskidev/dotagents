@@ -442,7 +442,7 @@ around with an exception.
   with `~/.agents/hooks/intent-ledger.sh note reconcile <scratch.md>`.
 - Report what changed: the target file, the section(s), and a one-line summary of each learning folded in.
 - **DO write the commit text in plain words for the one who reads the landing: why (what happened), what changes, how it was
-  checked.** Name the goal it serves and what it makes worse, if anything; `KPI: speed +` on a line of its own also takes that goal
+  checked.** Name the goal it serves and what it makes worse, if anything; for something new that runs by itself also what it costs per hour and what goes for it (`KPIS.md` 11); `KPI: speed +` on a line of its own also takes that goal
   off the list of missed ones. When only real use can show it wrong, add `Observe: <what to watch, by when>`; when a test proves
   it, the test is the proof (`references/planning-and-tracking.md` § Runtime asks). No program reads the form.
 - **DO judge every change against `KPIS.md`.** Trade-offs between KPIs: ask Simon, never land it as a repair (`references/planning-and-tracking.md` § KPI default).
