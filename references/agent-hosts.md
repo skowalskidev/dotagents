@@ -429,10 +429,14 @@ starts with the app on his Mac and at boot or login elsewhere (`references/remot
    `Resume this conversation?` never came in three tries (325k to 364k tokens, away 2 to 180 h); a chat that shows it is named, never answered.
 4. **The rest once:** the first chat after a start of Herdr starts a pass of five minutes. It logs in again to each machine whose login Herdr gave
    up on, and starts a lead that ended without `--keep`, from its page. One that somebody closed or ended stays closed.
-5. **The keys of the other machines,** on the Mac he logs in to: that pass first opens each key whose passphrase he stored in his keychain himself
-   ([`ssh-add --apple-use-keychain <key>`](https://developer.apple.com/library/archive/technotes/tn2449/_index.html), typed once), while the screen
-   is still unlocked. In the ssh agent it then works behind a locked screen too. A key he never stored stays locked: the config lead hears it in the
-   same pass, also of a machine that rests on his order, and the two-hour look (`bin/machine_health.py`, `locked-key`) names it before a restart too.
+5. **A machine that dropped off,** after a restart or later: his Mac opens its key with the passphrase he once stored in his keychain
+   ([`ssh-add --apple-use-keychain <key>`](https://developer.apple.com/library/archive/technotes/tn2449/_index.html)) and logs in, first in that pass,
+   then in each five-minute look until it is back (`tab_resume.py look`). So the end of a rest order and an opened screen bring it back too. The key of a
+   machine at rest is opened as well: the screen may be locked when the rest ends, and in the ssh agent it works behind a locked screen.
+
+DON'T ask him for a passphrase before the keychain was read: "Passphrase not found in the keychain" is an answer, "User interaction is not allowed"
+only says that the screen is locked. Such a key is `not checked yet`, and nobody asks anybody. A question goes out once, by itself, with the time of that
+reading (31 Dec 2026: he was asked for one that lay there since 10 Dec). `tab_resume.py ready` says it for each machine, before a restart too.
 
 **A lead keeps its address: the default on every machine** (Simon, 2026-12-31). Its workers on other machines have only that address: a machine
 may write to a chat here that started something there, Herdr stores that with the chat, and a kept chat still has it after a restart. Where work

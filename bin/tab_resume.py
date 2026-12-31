@@ -10,7 +10,9 @@ leaves it out on a second login folder (https://github.com/openai/codex/issues/6
   tab_resume.py back <since> <command>   what Herdr runs then: it takes its turn, adds one line on what the stop cut, and starts the chat
   tab_resume.py pass                     once for each start of Herdr, over after some minutes: it opens the keys of the other machines, logs
                                          them in again and starts a lead that did not come back
+  tab_resume.py look                     a machine that is away gets its saved key and its login again (from the five-minute look)
   tab_resume.py ready                    before a restart: each machine whose key nobody could open after it, and what he types once
+  tab_resume.py key <file>               does this key open with nobody there: opens, shut (the keychain was read) or unseen (it could not be read)
   tab_resume.py page [<address>]         write the page of the lead in this terminal, or in that one, after it saved its return note
 
 The page of a lead, resume-notes/<profile>-<role>-<area>.md, says who leads, where and in which chat, and holds the end of its return note.
@@ -409,13 +411,13 @@ def page_of(address):
 
 # ------------------------------------------------------------------ once after a start of Herdr
 @contextlib.contextmanager
-def alone(name):
-    """The file of this name, for one program at a time; the next one waits."""
+def alone(name, wait=True):
+    """The file of this name, for one program at a time; the next one waits, or fails without `wait`."""
     import orchestrator_log
     path = Path(orchestrator_log.log_path()).parent / name
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         lock.seek(0)
         yield lock
 
@@ -455,17 +457,26 @@ def keys():
     return {m.get("herdr") or m["name"]: alloc.ssh_keys(m) for m in rows}
 
 
+ADD = ("/usr/bin/ssh-add", "--apple-use-keychain")
+OPENS, SHUT, UNSEEN = "opens", "shut", "unseen"
+# What Apple's ssh-add says once it has read the keychain and there is no passphrase in it, or a wrong one. Any other answer says nothing about what is
+# in it: behind a locked screen it is "Unexpected keychain error while searching for an item: User interaction is not allowed" (31 Dec 2026, 14:06; the
+# same key opened at 15:03 with the screen open). That day four agents took it for "he never stored it" and asked him for what was there since 10 Dec.
+NOT_STORED = re.compile("Passphrase not found in the keychain|Could not unlock key with the passphrase retrieved from the keychain")
+
+
 def in_agent(key):
     """The ssh agent holds this key. There it works behind a locked screen too, until the next restart."""
     return subprocess.run(["/usr/bin/ssh-add", "-T", f"{key}.pub"], stdin=subprocess.DEVNULL, capture_output=True, timeout=15).returncode == 0
 
 
 def opens(key, agent=()):
-    """This key opens with nobody there: it has no passphrase, or he put that into his keychain himself. It goes into the ssh agent then.
-    `ssh-add` without a terminal and without a window can ask nothing, and it stores only what somebody typed. Not `--apple-load-keychain`:
-    that takes every key he ever stored, his private ones too, and an agent offers what it holds to each server."""
-    return subprocess.run([*agent, "/usr/bin/ssh-add", "-q", "--apple-use-keychain", str(key)], stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
-                          start_new_session=True, env=dict(os.environ, SSH_ASKPASS_REQUIRE="never")).returncode == 0
+    """OPENS: it needs nobody, since it has no passphrase or his keychain holds it, and it is in the ssh agent now. SHUT: ssh-add looked, and it is not
+    stored. UNSEEN: it could not look. Without a terminal and without a window ssh-add asks nobody, and it stores only what somebody typed. Not
+    `--apple-load-keychain`: that takes every key he ever stored, his private ones too, and an agent offers what it holds to each server."""
+    done = subprocess.run([*agent, *ADD, "-vv", str(key)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15,
+                          start_new_session=True, env=dict(os.environ, SSH_ASKPASS_REQUIRE="never"))
+    return OPENS if done.returncode == 0 else SHUT if NOT_STORED.search(done.stderr) else UNSEEN
 
 
 def opens_after_a_restart(key):
@@ -474,37 +485,96 @@ def opens_after_a_restart(key):
         return opens(key, ("/usr/bin/ssh-agent", "-a", f"{folder}/agent"))
 
 
-DARK = "The screen is locked too, so the next look tries again by itself. If he never stored its passphrase: "
-
-
-def screen_locked():
-    """Behind a locked screen the keychain answers `User interaction is not allowed` (seen 31 Dec 2026; references/git-pr-deploy.md, a signing key)."""
-    return '"CGSSessionScreenIsLocked"=Yes' in subprocess.run(["/usr/sbin/ioreg", "-n", "Root", "-d1"], capture_output=True, text=True, timeout=15).stdout
+def verdict(files, ahead=False):
+    """What stands for these key files now, or after the next restart. One that opens is enough."""
+    said = set()
+    for f in files:
+        said.add(opens_after_a_restart(f) if ahead else OPENS if in_agent(f) else opens(f))
+        if OPENS in said:
+            return OPENS
+    return SHUT if said == {SHUT} else UNSEEN
 
 
 def shut(ahead=False):
-    """{machine: what he does once} for each whose key nobody can open now; `ahead`: or after the next restart. No machine is asked."""
-    if not his_mac():
-        return {}
-    dark, out = screen_locked(), {}
-    for name, files in keys().items():
+    """({machine: what he does once}, [machines whose key could not be read now]). The first are only those where the keychain was read and does not
+    hold it; `ahead`: or would not give it out after the next restart. Each key that opens is in the ssh agent then. No machine is asked."""
+    waits, unseen = {}, []
+    for name, files in keys().items() if his_mac() else ():
         if not files:
             continue
-        do = f"He types once in a Terminal on this Mac, and his keychain opens it from then on: `ssh-add --apple-use-keychain {shlex.quote(str(files[0]))}`"
-        if not any(in_agent(f) or opens(f) for f in files):
-            out[name] = f"its key {files[0]} is locked. {DARK if dark else ''}{do}"
-        elif ahead and not dark and not any(map(opens_after_a_restart, files)):
-            out[name] = f"its key {files[0]} works until the next restart only, then nobody can open it. {do}"
-    return out
+        do = (f"his keychain was read at {time.strftime('%H:%M')} and holds no passphrase that opens its key {files[0]}. Once, typed by him into ssh-add's own "
+              f"question in a Terminal on this Mac: `{shlex.join([*ADD, str(files[0])])}`")
+        now = verdict(files)
+        if now == OPENS and ahead:
+            now, do = verdict(files, ahead=True), "it works until the next restart only: " + do
+        if now == SHUT:
+            waits[name] = do
+        elif now == UNSEEN:
+            unseen.append(name)
+    return waits, unseen
 
 
-def links():
-    """The machines whose login Herdr gave up on, logged in again; what is left. At a start it asks before the network or the key is there
-    and then tries every ten minutes. `hc machine login` wants a terminal, so it gets one of its own; nobody types into it, and a machine
-    that wants a password stays as it is."""
+def away():
+    """The machines whose login Herdr gave up on. It is asked on this machine alone."""
     import session_rotate as sr
-    out = json.loads(sr.hc("machine", "ls", "--json", timeout=20).stdout or "{}").get("machines", [])
-    lost = [m["name"] for m in out if m.get("state") == "needs_login" and not sr.left_alone(m["name"])]
+    return [m["name"] for m in json.loads(sr.hc("machine", "ls", "--json", timeout=20).stdout or "{}").get("machines", []) if m.get("state") == "needs_login"]
+
+
+def start_look():
+    """Part of the five-minute look (bin/scheduled_tasks.py): one short read, and a program of its own only while a machine is away."""
+    if his_mac() and (away() or asked()):  # a question that is out ends with the look that finds the key open
+        subprocess.Popen([sys.executable, str(HERE / "tab_resume.py"), "look"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+
+
+def look():
+    """A machine that dropped off, after a restart or later, gets its key and then its login, at each look until it is back. So it also comes back
+    when his rest order for it ends or his screen opens, with nobody there. 31 Dec 2026: one was away from 05:13 to 15:00. It rested until 14:00,
+    nothing tried again when that ended, and the screen was locked from 06:57 to 14:56."""
+    import orchestrator_log
+    try:
+        with alone("tab-look", wait=False):
+            waits, unseen = shut()  # also of one that rests: the screen may be locked when its rest ends
+            tried = links(skip=[*waits, *unseen])
+            gone = away()
+            told = ask_him({n: why for n, why in waits.items() if n in gone}, unseen)
+            orchestrator_log.signal("tab-look", away=gone, tried=tried, not_stored=sorted(waits), not_read=sorted(unseen), told=told)
+    except BlockingIOError:
+        pass  # the look before this one still runs
+
+
+def asked():
+    """{machine: the question that is out}, as ask_him left it."""
+    with alone("tab-asked") as mark:
+        return json.loads(mark.read() or "{}")
+
+
+def ask_him(waits, unseen):
+    """The config lead hears once what only he can type, and the one two-hour row keeps it (bin/machine_health.py). A question stays out while nobody
+    could look again, and is over when the key opens. Returns the machines it went out for."""
+    import agent_roles
+    with alone("tab-asked") as mark:
+        was = json.loads(mark.read() or "{}")
+        out = {n: why for n, why in was.items() if n in waits or n in unseen}
+        new = {n: why for n, why in waits.items() if n not in out}
+        if new:
+            line = "[from tab-resume] Away, and no saved key opens it. " + " ".join(f"{n}: {why}." for n, why in sorted(new.items()))
+            try:
+                sent = agent_roles.send(agent_roles.load(), agent_roles.SUB, str(HERE), line, scope="config", wake=False)[0] == 0
+            except (Exception, SystemExit):  # noqa: BLE001 - nobody there yet: the next look says it
+                sent = False
+            new = new if sent else {}
+        if {**out, **new} != was:
+            write_over(mark, json.dumps({**out, **new}))
+    return sorted(new)
+
+
+def links(skip=()):
+    """The machines whose login Herdr gave up on, logged in again. At a start it asks before the network or the key is there and then tries
+    every ten minutes. `hc machine login` wants a terminal, so it gets one of its own; nobody types into it, and a machine that wants a
+    password stays as it is. Not one that rests on his order, nor one of `skip`, whose key is not there."""
+    import session_rotate as sr
+    lost = [name for name in away() if name not in skip and not sr.left_alone(name)]
     for name in lost:
         sr.hc("run", "--rm", "--no-notify", "--timeout", "20", "--name", f"link-{name}"[:32], "hc", "machine", "login", name, timeout=40)
     return lost
@@ -556,14 +626,14 @@ def after_start(pauses=LINKS_S, leads_after=LEADS_AFTER_S):
     with alone("tab-pass"):
         if sr.left_alone():
             return 0
-        began, looked, again, started, folder, waits = time.monotonic(), False, set(), [], pages(), {}
+        began, looked, again, started, folder, no_key = time.monotonic(), False, set(), [], pages(), ()
         for pause in pauses:
             time.sleep(pause)
             with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
-                was, waits = waits, shut()  # first of all: he has just logged in, and some minutes later the screen may be locked
-                waits.update({n: was[n] for n in waits if DARK not in was.get(n, DARK)})  # what was seen before that stays true
+                waits, unseen = shut()  # first of all: he has just logged in, and some minutes later the screen may be locked
+                no_key = [*waits, *unseen]
             with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
-                again |= set(links())
+                again |= set(links(no_key))
             if time.monotonic() - began < leads_after:
                 continue
             if not looked:
@@ -573,20 +643,11 @@ def after_start(pauses=LINKS_S, leads_after=LEADS_AFTER_S):
                         subprocess.run([sys.executable, str(HERE / "item_sync.py"), "run", profile], capture_output=True, timeout=120)
             started += filter(None, [start_lead(*one) for one in missing(sorted(folder.glob("*.md")), all_terminals(), record_sync.me())])
             tell_moved(sorted(folder.glob("*.md")), record_sync.me())
-        told = tell_shut(waits) if waits else None
-        orchestrator_log.signal("tab-pass", links=sorted(again), leads=started, waits=sorted(waits), told=told, seconds=round(time.monotonic() - began))
+        orchestrator_log.signal("tab-pass", links=sorted(again), leads=started, no_key=sorted(no_key), seconds=round(time.monotonic() - began))
+    with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
+        if his_mac() and away():
+            look()
     return 0
-
-
-def tell_shut(waits):
-    """The config lead hears once after a restart which machine stays away until he types something, also one that rests: 31 Dec 2026 one was
-    away from 05:17, and nobody knew before it was needed at 14:00. The two-hour look keeps it as a row (bin/machine_health.py)."""
-    import agent_roles
-    line = "[from tab-resume] Since the start of this Mac these machines can't be reached: " + " ".join(f"{n}: {why}." for n, why in sorted(waits.items()))
-    try:
-        return agent_roles.send(agent_roles.load(), agent_roles.SUB, str(HERE), line, scope="config", wake=False)[0] == 0
-    except (Exception, SystemExit) as why:  # noqa: BLE001 - the leads are back all the same, and the row of the two-hour look stays
-        return type(why).__name__
 
 
 def main(argv=()):
@@ -594,15 +655,23 @@ def main(argv=()):
         return back(argv[1], argv[2:])
     if argv[:1] == ["pass"]:
         return after_start()
+    if argv[:1] == ["look"]:
+        look()
+        return 0
+    if argv[:1] == ["key"]:
+        print(verdict([Path(argv[1])]) if sys.platform == "darwin" else "")
+        return 0
     if argv[:1] == ["ready"]:
-        if not his_mac() or screen_locked():
-            print("not checked: " + ("the keychain can't be read while the screen is locked" if his_mac() else "only the Mac he logs in to has keys in a keychain"))
+        if not his_mac():
+            print("not checked: only the Mac he logs in to has keys in a keychain")
             return 2
-        waits = shut(ahead=True)
+        waits, unseen = shut(ahead=True)
+        unnamed = sorted(n for n, files in keys().items() if not files)
         said = [f"{n}: {why}" for n, why in sorted(waits.items())]
-        said += [f"{n}: not checked, neither its row nor ~/.ssh/config names a key for it" for n, files in sorted(keys().items()) if not files]
+        said += [f"{n}: not checked yet, the keychain can't be read now, as behind a locked screen. Nothing is missing by that: ask again when it is open" for n in unseen]
+        said += [f"{n}: not checked, neither its row nor ~/.ssh/config names a key for it" for n in unnamed]
         print("\n".join(said) or "every machine comes back by itself")
-        return 1 if waits else 0
+        return 1 if waits else 2 if unseen or unnamed else 0
     if argv[:1] == ["page"]:
         page_of((argv[1:] or [os.environ.get("HC_TERMINAL_ID", "")])[0])
         return 0

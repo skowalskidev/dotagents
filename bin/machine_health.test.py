@@ -26,23 +26,28 @@ class Health(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         import tab_resume
-        for name, value in (('shut', {}), ('links', [])):  # never this machine's own keys and links
+        for name, value in (('shut', ({}, [])), ('asked', {})):  # never this machine's own keys
             one = patch.object(tab_resume, name, return_value=value)
             setattr(self, name, one.start())
             self.addCleanup(one.stop)
 
-    def test_a_machine_whose_key_nobody_can_open_is_a_finding_with_its_command(self):
+    def test_a_machine_whose_key_only_he_can_open_is_a_finding_with_its_command(self):
         import obligations
-        self.shut.return_value = {'bed': 'its key /k is locked. He types once: `ssh-add /k`'}
-        with patch.object(h.status, 'fleet', return_value={'bed': {'left_alone': True, 'unknown': 'quiet on his order, not measured'}}), \
-                patch.object(h, 'admission_findings', return_value=[]), patch.object(h.status, 'save'), patch.object(obligations, 'store_state', return_value=({}, [])), \
-                patch.object(obligations, 'store_add') as add:
-            report = h.run_check(self.tmp.name, 't2')
-        self.assertEqual([(f['machine'], f['kind']) for f in report['findings']], [('bed', 'locked-key')])
-        row = add.call_args.args[1]
-        self.assertIn('bed locked-key', row['item'])
-        self.assertIn('bed: its key /k is locked. He types once: `ssh-add /k`', row['next'])
-        self.links.assert_called_once()
+        why = 'his keychain holds no passphrase for its key /k. Once: `ssh-add /k`'
+        def ran():
+            with patch.object(h.status, 'fleet', return_value={'bed': {'left_alone': True, 'unknown': 'quiet on his order, not measured'}}), \
+                    patch.object(h, 'admission_findings', return_value=[]), patch.object(h.status, 'save'), patch.object(obligations, 'store_state', return_value=({}, [])), \
+                    patch.object(obligations, 'store_add') as add:
+                return [(f['machine'], f['kind']) for f in h.run_check(self.tmp.name, 't2')['findings']], add
+        self.shut.return_value = ({}, ['bed'])
+        self.assertEqual(ran()[0], [], 'nobody could look: that is no finding')
+        self.shut.return_value = ({'bed': why}, [])
+        found, add = ran()
+        self.assertEqual(found, [('bed', 'locked-key')])
+        self.assertIn('bed locked-key', add.call_args.args[1]['item'])
+        self.assertIn('bed: ' + why, add.call_args.args[1]['next'])
+        self.shut.return_value, self.asked.return_value = ({}, ['bed']), {'bed': why}
+        self.assertEqual(ran()[0], [('bed', 'locked-key')], 'and no end of one')
 
     def test_thresholds_preserve_unknowns_and_do_not_treat_cpu_as_failure(self):
         row = {'cpu_percent': 100, 'herdr_available': True, 'logs': {}, 'auth': {},
