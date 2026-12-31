@@ -372,7 +372,7 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
         """31 Dec 2026: 122 passes an hour looked for news in a connection each, and 75 had something to send."""
         with self.on("one") as home, mock.patch.object(items, "poke") as started:
             (home / "parked.json").write_text(json.dumps([self.row(home, "a")]))
-            self.assertEqual(items.run("personal", ("queue",))["queue"], (1, 0, 0))
+            self.assertEqual(items.run("personal")["queue"], (1, 0, 0))
             before = self.mark()
             items.look_ahead("personal")
             self.assertEqual((len(self.read_since(before)), sum(self.read_since(before)) < 300, started.call_count), (1, True, 0), "its own change was read back when it went out")
@@ -406,7 +406,7 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             items.run("personal")
             self.assertEqual(len(self.read_since(before)), 1, "one for all four stores, not two for each")
 
-    def test_a_pass_reads_and_sends_in_two_connections(self):
+    def test_a_pass_looks_sends_and_reads_back_in_one_connection(self):
         """30 Dec 2026: the last numbers, the own rows read back and the new ones were three for each change of a promised result, 4,600 a day."""
         with self.on("one") as home:
             rows = {"p1": {"root": str(home / "mine"), "state": "pending", "note": "x" * 50_000}}
@@ -420,7 +420,8 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
                 before = self.mark()
                 self.assertEqual(items.run("personal")["promise"], (1, 0, 0))
                 sizes = self.read_since(before)
-                self.assertEqual((len(sizes), sum(sizes) < 3_000), (2, True), sizes)
+                opened = [who for _, _, who in items.db.reads("personal", 0)[before:] if not who.startswith("~")]
+                self.assertEqual((len(sizes), sum(sizes) < 3_000, len(opened)), (3, True, 1), sizes)
 
     def test_a_pass_that_another_one_overtook_loses_no_row(self):
         """What the first question brought is from before the lock: another pass may have read further, and a stop may have come between."""
