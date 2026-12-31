@@ -101,7 +101,7 @@ class Callbacks(unittest.TestCase):
                     stack.enter_context(patch.object(outcome_verification,'pending_context',return_value=[]))
                     stack.enter_context(patch.object(obligations,'ObligationSnapshot',return_value=fake))
                     stack.enter_context(patch.object(obligations.record_sync,'old',return_value=''))
-                    stack.enter_context(patch.object(obligations,'quiet_context',side_effect=lambda root,sid,kind,findings:'\n'.join(text for _,text in findings)))
+                    stack.enter_context(patch.object(obligations,'quiet_context',side_effect=lambda root,sid,kind,findings,**_:'\n'.join(text for _,text in findings)))
                     result=obligations.prompt_context(prompt)
                 shown=json.loads(result)['hookSpecificOutput']['additionalContext']
                 self.assertIn('config-update/silent-owned',shown)
