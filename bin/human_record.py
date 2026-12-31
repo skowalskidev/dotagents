@@ -467,7 +467,6 @@ def typed_in(entry: dict) -> bool:
 
 _PROMPT_LINE = re.compile(rb'"type"\s*:\s*"(?:user|message|queued_command)"')
 _RESULT_BLOCK = re.compile(rb'"type"\s*:\s*"tool_result"')
-_LINE_TIME = re.compile(rb'"timestamp"\s*:\s*"([^"]+)"')
 INDEX_BEHIND = 8 << 20  # bytes a saved index may be behind and still answer at once; and how much older text in a row ends the look back
 
 
@@ -482,18 +481,9 @@ def _read_already(path: str) -> bool:
 
 
 def _may_hold(path: str, words: str, floor: str) -> bool:
-    """False only when no prompt line since `floor` has every one of the words; the real reader judges the rest. It reads from the end back
-    and stops at older text, so a transcript of months costs its last day."""
+    """False only when no prompt line since `floor` has every one of the words; the real reader judges the rest."""
     probes = [w.encode() for w in set(re.findall(r"[a-z0-9]+", words))]
-    older = 0
-    for line in dl._typed()._transcript_index().reverse_lines(path):
-        stamp = _LINE_TIME.search(line)
-        if stamp and (_iso(stamp[1].decode("ascii", "replace")) or floor) < floor:
-            older += len(line)
-            if older > INDEX_BEHIND:
-                return False
-            continue
-        older = 0 if stamp else older
+    for line in dl._typed()._transcript_index().lines_since(path, _at(floor).timestamp(), INDEX_BEHIND):
         if _PROMPT_LINE.search(line) and not _RESULT_BLOCK.search(line):
             low = line.lower()
             if all(p in low for p in probes):
