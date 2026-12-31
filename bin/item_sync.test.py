@@ -271,7 +271,7 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             got, ask = [], records.ask
             def counted(profile, login, call, **kw):
                 rows = ask(profile, login, call, **kw)
-                got.extend(rows if "item_after" in call else [])
+                got.extend([x for row in rows for x in (row["rows"] if "rows" in row else [row])] if "item_after" in call else [])
                 return rows
             with mock.patch.object(records, "ask", counted):
                 for _ in range(count):
@@ -342,6 +342,50 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             before = self.mark()
             items.run("personal")
             self.assertEqual(len(self.read_since(before)), 1, "one for all four stores, not two for each")
+
+    def test_a_pass_reads_and_sends_in_two_connections(self):
+        """30 Dec 2026: the last numbers, the own rows read back and the new ones were three for each change of a promised result, 4,600 a day."""
+        with self.on("one") as home:
+            rows = {"p1": {"root": str(home / "mine"), "state": "pending", "note": "x" * 50_000}}
+            def write(state):
+                rows["p1"]["state"] = state
+                (home / "outcomes.json").write_text(json.dumps(rows))
+            write("pending")
+            items.run("personal")
+            for state in ("met", "closed"):
+                write(state)
+                before = self.mark()
+                self.assertEqual(items.run("personal")["promise"], (1, 0, 0))
+                sizes = self.read_since(before)
+                self.assertEqual((len(sizes), sum(sizes) < 3_000), (2, True), sizes)
+
+    def test_a_pass_that_another_one_overtook_loses_no_row(self):
+        """What the first question brought is from before the lock: another pass may have read further, and a stop may have come between."""
+        login = lambda: items.db.login_for("personal", "hook")  # noqa: E731
+        with self.on("one") as home:
+            (home / "parked.json").write_text(json.dumps([self.row(home, name) for name in "abc"]))
+            items.run("personal", ("queue",))
+            items.run("personal", ("queue",))
+            ids = {r["key"]: r["id"] for r in items.after("personal", login(), "queue", 0)}
+            real, turns = items.look, []
+
+            def look(*a):
+                found = real(*a)
+                if not turns:  # meanwhile: another machine changes a row, another pass reads it, and a second row changes
+                    turns.append(1)
+                    items.change("personal", ids["a"], {"priority": "high"})
+                    items.run("personal", ("queue",))
+                    items.change("personal", ids["b"], {"priority": "low"})
+                return found
+            with mock.patch.object(items, "look", look):
+                items.run("personal", ("queue",))
+            items.run("personal", ("queue",))
+            with mock.patch.object(items, "_one", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                items.change("personal", ids["c"], {"priority": "last"})
+                items.run("personal", ("queue",))  # it is stopped behind the question
+            items.run("personal", ("queue",))
+            self.assertEqual([r.get("priority") for r in json.loads((home / "parked.json").read_text())], ["high", "low", "last"])
+            self.assertEqual(items.check("personal")["queue"], (3, 0, 0, 0, 0))
 
     def test_a_reader_at_work_does_not_make_each_pass_read_the_list_again(self):
         """29 Dec 2026: while the reader of asks was at work, a pass kept its old place and read every row behind it, for hours."""

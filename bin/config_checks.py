@@ -865,13 +865,13 @@ def hand_over(after, at, where=""):
     import config_repair
     seen, kept = f"{where or machine()}: ", f"handed-{where}" if where else "handed"
     was = {name: set(keys) for name, keys in config_repair.read(kept, {}).items()}
-    for name, row in after.items():
-        if name in NO_FAULT or row["state"] not in ("ok", "red"):
-            continue
+    read = {name: row for name, row in after.items() if name not in NO_FAULT and row["state"] in ("ok", "red")}
+    there = config_repair.known_rows([f"{name}-{key}" for name, row in read.items() for key in {*row["found"], *was.get(name, ())}])
+    for name, row in read.items():
         stands = {k: x["text"] for k, x in row["found"].items() if x["since"] <= at - STANDS_S}
         left = {key for key in was.get(name, set()) - set(row["found"])
-                if config_repair.gone(f"{name}-{key}", f"config_checks.py read it good on {time.strftime('%d %b %H:%M', time.localtime(at))}", seen)}
-        put = {k for k, text in stands.items() if config_repair.fault(f"{name}-{k}", seen + text)}
+                if config_repair.gone(f"{name}-{key}", f"config_checks.py read it good on {time.strftime('%d %b %H:%M', time.localtime(at))}", seen, there=there)}
+        put = {k for k, text in stands.items() if config_repair.fault(f"{name}-{k}", seen + text, there=there)}
         was[name] = put | left | (was.get(name, set()) & set(row["found"]))
     config_repair.write(kept, {k: sorted(v) for k, v in was.items()})
 

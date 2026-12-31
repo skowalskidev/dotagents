@@ -19,6 +19,9 @@
     {"fault": "A result stayed red on a signal that a later landing had ended, and no reset could close it", "seen": "2026-12-30", "test": "bin/outcome_verification.test.py#test_a_criterion_a_landing_ended_holds_no_row_open_while_its_signal_stays_unwritten"},
     {"fault": "Three finished repairs stood for hours because nobody was told", "seen": "2026-12-30", "test": "bin/config_repair.test.py#test_a_finished_branch_is_one_line_to_the_live_config_lead_once_per_head"},
     {"fault": "One login at its limit stopped the check of all his asks for two days", "seen": "2026-12-30", "test": "bin/ask_audit.test.py#test_a_login_at_its_limit_skips_only_its_own_and_they_stay_due"},
-    {"fault": "His words from the chats of one login were read by the other one", "seen": "2026-12-30", "test": "bin/ask_audit.test.py#test_no_word_of_one_login_goes_through_the_other"}
+    {"fault": "His words from the chats of one login were read by the other one", "seen": "2026-12-30", "test": "bin/ask_audit.test.py#test_no_word_of_one_login_goes_through_the_other"},
+    {"fault": "Each sent line, item and kept write opened connections of its own to the database, over half of what the month's traffic went to", "seen": "2026-12-30", "test": "bin/record_sync.test.py#test_what_goes_and_what_comes_back_share_one_connection"},
+    {"fault": "Each night's comparison read every line of the record again, 13 MB", "seen": "2026-12-30", "test": "bin/record_sync.test.py#test_a_whole_reading_comes_once_and_the_database_vouches_for_the_copy"},
+    {"fault": "The hourly check asked the database for each standing fault in a connection of its own", "seen": "2026-12-30", "test": "bin/config_repair.test.py#test_a_hundred_standing_faults_are_one_question"}
   ]
 }
