@@ -601,6 +601,7 @@ GITHUB = "github"  # a suite host beside the ssh machines: GitHub's runners, fre
 WORKFLOW = ".github/workflows/suite.yml"
 GITHUB_START_S = 180  # a run that has not started by then: the next host takes over
 GITHUB_BUDGET_S = 20 * 60  # from the push: a run that has not ended by then is cancelled and the next host takes over
+GITHUB_CRITERION_S = "600"  # one criterion on a runner (the longest took 357 s): a hang is named while the run still has time for the rest
 GITHUB_STALE_S = 2 * 3600  # a suite/ branch this old belongs to a lander that was killed
 GITHUB_OWN_STALE_S = 25 * 60  # this commit's own: past a run's budget, so no other machine still waits for it
 GITHUB_RESULTS = "agent-config-github-results.json"
@@ -1061,7 +1062,8 @@ def suite_part(root, share, carrier):
     if seconds:
         with open(timed, "w", encoding="utf-8") as known:
             json.dump(seconds, known)
-    ran = (subprocess.run([*suite, *criterion_args(ids, True)], cwd=root, capture_output=True, text=True) if ids
+    ran = (subprocess.run([*suite, *criterion_args(ids, True)], cwd=root, capture_output=True, text=True,
+                          env={"AGENT_CONFIG_SUITE_CRITERION_S": GITHUB_CRITERION_S, **os.environ}) if ids
            else subprocess.CompletedProcess(suite, 0, "", ""))  # nothing named: the suite would run everything
     seen = CriterionRun(ran, ids)
     for cid, status in seen.verdicts.items():
