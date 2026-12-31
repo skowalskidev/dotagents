@@ -141,6 +141,8 @@ class PromptBudget(unittest.TestCase):
             with self.subTest(blocked=blocked.name):
                 entered, release = self.home / ('entered-' + letter), self.home / ('release-' + letter)
                 release.touch()
+                for mark in (self.home / 'state').glob('agents-started-*'):  # a worker's brief: each round gets its pass
+                    mark.unlink()
                 script = (
                     'import fcntl,os,sys\nfrom pathlib import Path\n'
                     'sys.path.insert(0,sys.argv[1])\nimport prompt_hook\nreal_open=os.open\n'
@@ -500,6 +502,43 @@ class PromptBudget(unittest.TestCase):
         typed("a worker's brief", AGENT_DELEGATED_WORKER="1")
         typed("a program's prompt", CLAUDE_CODE_ENTRYPOINT="sdk-cli")
         self.assertEqual(len(list((there / "state/prompts").iterdir())), 1, "an agent's prompt is no message of his")
+
+    def test_his_message_starts_its_pass_at_once_and_agents_share_one_per_login_in_five_minutes(self):
+        import obligations
+        handlers = [dict(command=f'x/{name}', foreground=False) for name in ('task-intake.sh submit', 'work_queue.py hook', 'other.py hook')]
+        handlers += [dict(command='$HOME/.agents/bin/obligations.py hook', foreground=True),
+                     dict(command='$HOME/.agents/bin/decision_ledger.py hook', foreground=True)]
+        passes, saved, ordered, ran = [], [], [], []
+        report = '<hc from="t1">READY: the branch is pushed</hc>'
+        words = ['add the export button', 'and a test for it', '<hc from="t2">the build is green</hc>', report, 'SESSION WAKE [quota]']
+        with patch.object(prompt_hook, 'catalog', return_value=handlers), patch.object(prompt_hook, 'read_orders'), \
+             patch.object(obligations, 'capture_prompt', side_effect=lambda p: saved.append(p['prompt'])), \
+             patch.object(obligations, 'left_prompts'), \
+             patch.object(prompt_hook, '_to_ledger', side_effect=lambda p: ordered.append(p['prompt'])), \
+             patch.object(prompt_hook, 'run', side_effect=lambda argv, data, *a, **k: ran.append((argv[-1], json.loads(data).get('prompt'))) or b''), \
+             patch.object(prompt_hook, 'deferred_context', side_effect=lambda producer, payload, *a, **k: passes.append(payload['prompt']) or ''):
+            for text in words:
+                prompt_hook.dispatch(dict(self.payload, prompt=text))
+            self.assertEqual(passes, words[:3], "his two at once, and the first of an agent's")
+            self.assertEqual((saved, ordered), (words, words), 'his words, asks and orders are written down for every message')
+            self.assertEqual(ran, [('x/work_queue.py hook', report), ('x/work_queue.py hook', words[-1])], 'a report or a wake moves the queue')
+            del passes[:], ran[:]
+            agent = dict(self.payload, prompt='a brief')
+            with patch.dict(os.environ, CLAUDE_CONFIG_DIR='/another/login'):
+                prompt_hook.background_pass(agent)
+            self.assertEqual(passes, ['a brief'], 'another login has its own pass')
+            with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'):
+                prompt_hook.background_pass(agent, ['receipt'])
+            self.assertEqual((passes, ran), (['a brief'], [('x/task-intake.sh submit', 'a brief'), ('receipt', None)]), "a worker's brief is noted")
+            del ran[:]
+            for mark in (self.home / 'state').glob('agents-started-*'):
+                os.utime(mark, (0, 0))
+            busy = prompt_hook._locked(prompt_hook._directory('advisory-bundle', self.payload) / 'worker.lock')
+            prompt_hook.background_pass(dict(self.payload, prompt=report))
+            os.close(busy)
+            self.assertEqual((passes, [r[1] for r in ran]), (['a brief'], [report]), 'no room: the message still does its part')
+            prompt_hook.background_pass(agent)
+            self.assertEqual(passes, ['a brief', 'a brief'], 'and the next one tries again')
 
     def test_a_missing_optional_reader_is_logged_and_keeps_later_producers(self):
         import obligations
