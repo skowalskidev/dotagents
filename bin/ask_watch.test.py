@@ -177,7 +177,7 @@ class NonPrAsk(unittest.TestCase):
         brief = aw.ask_brief(dict(REQUEST, session='sess-1', **{'from': 'box/t3'}))
         self.assertIn('from box/t3, session sess-1', brief)
         merge = aw.merge_brief(dict(REQUEST, pr=7, merge_order=True))
-        self.assertIn('Report to your lead', merge)
+        self.assertIn('Report to your parent', merge)
         self.assertIn('a risk, or no answer in 10 minutes also goes to the Orchestrator', merge)
         self.assertNotIn('nobody but your parent', merge)
         for text in ('ok then finish the refund test', 'do all that https://github.com/org/app/pull/7 now please ok'):

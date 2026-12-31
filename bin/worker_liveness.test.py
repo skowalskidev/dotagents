@@ -300,7 +300,7 @@ with tempfile.TemporaryDirectory() as tmp:
     texts = lambda path: [r['text'] for r in json.loads(path.read_text())]  # noqa: E731
     check(kept.exists() and texts(kept) == ['#1757 done, PASS'], 'the refused report was not kept')
     check(handed == ['relay-lost'], f'the hand-over did not start at once: {handed}')
-    check(ran[0][:5] == ['hc', 'label', 'box/t9', 'report.lost=1', f'report.file={kept}'] and ran[0][5].startswith('report.at='), f'the terminal was not marked: {ran}')
+    check(ran == [['hc', 'label', 'box/t9', 'report.lost=1', f'report.file={kept}']], f'the terminal was not marked: {ran}')
     for why, got in (('its own worker', failed("hc send t5 'go on'")), ('another failure', failed("hc send t1 'x'; false", error='Exit code 1')), ('no send', failed('false'))):
         check(got == '', f'marked as a lost report: {why}')
     check(len(ran) == 1, 'a message that is no lost report marked a terminal')

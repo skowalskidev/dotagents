@@ -1166,29 +1166,30 @@ def sync_worker_catalog(on, boundary, run):
 REPORT_STEP = '\n\nWhere you report: '
 
 
-def report_step(run, to=None):
-    """Where a worker of an area lead or of the Orchestrator reports, as the last line of its brief: the role, never a terminal, so a lead
-    that was replaced still gets it. A finding that changes the plan, a risk or a lead that doesn't answer goes to the Orchestrator too.
+def report_step(parent, run, to=None):
+    """Where a worker of an area lead or of the Orchestrator reports, as the last line of its brief: its parent's own
+    terminal. A finding that changes the plan, a risk or a parent that doesn't answer goes to the Orchestrator too.
     `to` (work_queue.report_to) names who hears from a worker the queue starts by itself, which can be another than its parent."""
     import agent_roles
-
-    def step(area, more=''):
-        labels = dict(role=agent_roles.SUB, area=area, scope='config' if area == 'config' else '') if area else dict(role='orchestrator')
-        return (REPORT_STEP + (f'the lead of area {area}' if area else 'the Orchestrator') + f', with `{agent_roles.way_to(labels)} "<text>"`, the same '
-                f'on every machine. It reaches whoever holds that role now; KEPT means it is on its way.{more}'
-                + (f' A finding that changes the plan, a risk, or no answer in 10 minutes also goes to the Orchestrator '
-                   f'(`{agent_roles.way_to(dict(role="orchestrator"))}`).' if area else '') + ' Never to Simon.')
     if to:
-        return step(to['area'])
+        who = f'the lead of area {to["area"]}' if to['area'] else 'the Orchestrator'
+        return (REPORT_STEP + f'{who}, with `hc send {to["address"]}` (from a server, the full `parent` address that `hc get` '
+                f'shows, with `{to["address"]}` as its last part). The queue started you by itself, so your parent can be another '
+                'terminal. A finding that changes the plan, a risk, or no answer in 10 minutes also goes to the Orchestrator '
+                '(`agent_roles.py send orchestrator`). Never to Simon.')
     live = agent_roles.seats(run=run) if os.environ.get('HC_TERMINAL_ID') else None
     me = (live or {}).get('me') or {}
     if me.get('role') not in ('orchestrator', agent_roles.SUB):
         return ''
+    boss = parent or me['address']
     if me['role'] == agent_roles.SUB:
-        return step(me['area'])
+        return (REPORT_STEP + f'your parent, the lead of area {me["area"]}, with `hc send {boss}` (from a server, the '
+                'full `parent` address that `hc get` shows). A finding that changes the plan, a risk, or no answer in '
+                '10 minutes also goes to the Orchestrator (`agent_roles.py send orchestrator`). Never to Simon.')
     if not any(s['profile'] == me.get('profile') for s in live['subs'].values()):
         return ''
-    return step('', ' It started you itself, an exception to each area starting its own workers: say so in your first report.')
+    return (REPORT_STEP + f'your parent, the Orchestrator, with `hc send {boss}`. It started you itself, an exception '
+            'to each area starting its own workers: say so in your first report.')
 
 
 def connector_brief(args, boundary, profile):
@@ -1527,7 +1528,7 @@ def launch_worker(args, run, sleep, placement, before_start):
     if ssh_on and config_draft(args) and CONFIG_STEP not in args.brief:
         args.brief += CONFIG_STEP
     if REPORT_STEP not in args.brief:
-        args.brief += report_step(run, getattr(args, 'report_to', None))
+        args.brief += report_step(args.parent, run, getattr(args, 'report_to', None))
     args.brief = connector_brief(args, boundary, profile)
     if not os.environ.get('WORKER_SUCCEEDS'):
         # hc keeps a name unique per machine only, so a second launch could start a twin on another one.

@@ -1253,14 +1253,14 @@ class WorkerPageTests(unittest.TestCase):
         for rule in ('DO own the one task', "DO leave the supervisor's session plan", 'Worker file operations:',
                      'inspect exact task-owned targets', 'An unset or empty variable must abort.',
                      'never approve a prompt, widen permissions or', 'never address Simon.',
-                     'DO report with the command at the end of your brief', 'Never use `--force`', 'DO retain the pull fallback',
+                     'DO reply through the native Herdr reverse channel', 'Never use `--force`', 'DO retain the pull fallback',
                      'DO run end-of-session learning', 'DO write the report to', 'report `done, preserved:'):
             # The original permission and report wording stays in its one declared source.
             self.assertEqual(page.lower().count(rule.lower()), 1, rule)
         self.assertEqual(page.count('by exact path, in a command that does nothing else'), 1)
         for relative, old in (
             ('bin/worker_launch.py', 'FILESYSTEM_BRIEF ='),
-            ('references/parallelization.md', 'DO report with the command at the end of your brief'),
+            ('references/parallelization.md', 'DO reply through the native Herdr reverse channel'),
             ('references/parallelization.md', 'recorded with `intent-ledger.sh note'),
             ('rules/process.md', 'asks t1, never Simon;')):
             self.assertNotIn(old, (root / relative).read_text(), relative)
