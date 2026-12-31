@@ -4216,6 +4216,8 @@ def reclaim_all_absent():
 # had no live worker, because a merged PR was only absent from the open list and an ended worker only a finding.
 TRIAGE_S = ask_watch.WINDOW_S    # older work is triaged, never relaunched in bulk
 TRIAGE_HOLD = 'over 24 h old; triage it in obligations.py open, an update there releases it'
+SOURCE_GONE = 'source no longer confirmed actionable in this project'
+OPEN_ASK = 'its ask is open, and a date, an answer or its owner comes first'
 UNLISTED_HOLD = 'its ask is not in the open list; look it up with obligations.py open, an update there releases it'
 RESULT_HOLD = 'no done report; check what it left, then machine_allocator.py unpark it, or park it again to run it'
 PR_DONE_HOLD = 'its PR is merged or closed; check what is left, then unpark it, or park it again to run the rest'
@@ -4226,7 +4228,7 @@ ITEM_HOLDS = (BLOCKED_HOLD, CHAT_HOLD, SENDER_HOLD, TYPED_HOLD, SAID_HOLD, CHECK
               NAMELESS_HOLD, TRIAGE_HOLD, UNLISTED_HOLD)  # item_hold()'s, and the row without an ask
 # A row that keeps failing, is old or already has an owner goes to the lead with why; the lead decides and starts it by name.
 LOOK_HOLDS = (CHAT_HOLD, CUT_HOLD, NAMELESS_HOLD, UNLISTED_HOLD, TRIAGE_HOLD, RESULT_HOLD, PR_DONE_HOLD, LIMIT_HOLD, SENDER_HOLD)
-REDONE_HOLDS = (*ITEM_HOLDS, PR_DONE_HOLD, PR_UNREAD, UNLISTED_HOLD, WATCH_HOLD, WATCH_UNREAD)   # each pass sets these anew where they still hold
+REDONE_HOLDS = (*ITEM_HOLDS, SOURCE_GONE, OPEN_ASK, PR_DONE_HOLD, PR_UNREAD, UNLISTED_HOLD, WATCH_HOLD, WATCH_UNREAD)   # each pass sets these anew where they still hold
 NAMES_PR = re.compile(r'#\d+|/pull/\d+|\b(?:PR|pull request)\s+\d+|^ob\s', re.I)
 MERGE_ROW = re.compile(r'(?:merge|finish|catch-?up)-(\d{3,5})')   # the whole label: nothing is left once that PR ends
 HAND_PR = re.compile(r'(?:#|pr[- ]?#?)(\d{3,5})(?!\d)', re.I)
@@ -4672,6 +4674,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         if (o.get('kind') == 'simon' or not actionable
                 or o.get('state') == 'blocked' or obligations.waits_on_simon(o)
                 or (o.get('pr') and str(o['pr']) in (watched if o.get('watch_due') else set(sources)) | human_prs)):
+            waiting[project + '/ob/' + str(o.get('id'))] = item_hold(o, terms, ts) or OPEN_ASK
             continue
         hold = PR_UNREAD if unread and o.get('pr') else item_hold(o, terms, ts)
         if hold:
@@ -4708,7 +4711,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         if source and r.get('state') == 'queued' and r not in eligible:
             r['discovery_hold'] = (waiting.get(source) or
                                    (PR_UNREAD if unread and '/ob/' not in source else
-                                    'source no longer confirmed actionable in this project'))
+                                    SOURCE_GONE))
     hold_waiting(rows, root, prs, waits)   # last: offer() took off what this pass had just held, and the launch refused that row 208 times in 30 h (31 Dec 2026)
     return eligible, added
 

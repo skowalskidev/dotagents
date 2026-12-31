@@ -1604,6 +1604,17 @@ class ProactiveReconciliation(unittest.TestCase):
         self.start_by_itself('together', labels={}, run=run)
         self.assertTrue(all(other.is_set() for other in there.values()))
 
+    def test_a_row_whose_work_waits_says_for_what(self):
+        """31 Dec 2026: 30 rows said that their source was gone; 20 stood in the list of questions and 10 were open asks."""
+        cwd, key = self.row['cwd'], wq.project_key(self.row['cwd'])
+        rows = [dict(row(label), cwd=cwd, source_id=f'{key}/{sid}', refilled=True) for label, sid in (
+            ('#4100 New table', 'pr/4100'), ('ob a', 'ob/a'), ('ob b', 'ob/b'), ('ob c', 'ob/c'))]
+        listed = wq.LISTED_OWNER + ': t9'
+        asks = [dict(id='a', kind='self', status='blocked', state='blocked', next='wait for the bank'), dict(id='b', kind='self', status='waiting', state='open', item='read ABC-12 again', at=wq.now_ts(), when='2027-01-02')]
+        for _ in range(2):   # the second pass finds the reasons of the first
+            wq.discover_event_work(rows, cwd, key, 'work', [dict(number=4100, title='New table', headRefOid='a' * 40)], asks, [], wq.now_ts(), waits={'4100': listed})
+            self.assertEqual([r['discovery_hold'] for r in rows], [listed, wq.BLOCKED_HOLD + 'wait for the bank', wq.OPEN_ASK, wq.SOURCE_GONE])
+
     def test_the_lead_of_an_area_says_whether_a_pull_request_the_queue_chose_starts(self):
         """31 Dec 2026: all 16 drafts that looked free had a worker, saved work or a hold of his that no record named."""
         cwd, key = self.row['cwd'], wq.project_key(self.row['cwd'])
