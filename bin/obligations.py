@@ -6097,6 +6097,12 @@ def hook(payload):
         except Exception:
             pass
         try:
+            if sid and said and os.environ.get('AGENT_DELEGATED_WORKER') != '1':
+                import asked_questions
+                asked_questions.note_acts(root, sid, said, _now())
+        except Exception:
+            pass  # the daily read finds it
+        try:
             promise_note(root, sid, said)
         except Exception:
             pass
@@ -6266,6 +6272,14 @@ def prompt_context(payload):
             asked_questions.catch_up(root, sid, str(payload.get("transcript_path") or ""))
     except Exception:  # the rest of the context comes without it, and the next prompt reads the same end of the chat again
         pass
+    try:
+        if sid and os.environ.get("AGENT_DELEGATED_WORKER") != "1":
+            import asked_questions
+            for m in recent_findings(root) if (Path(root) / FINDINGS).exists() else ():  # the kept ones: two prompts at once run this only for the first
+                if m["session"] == sid and _now() - m["ts"] < 3600:  # the first who hears "only Simon can" tries it, before it is passed on
+                    asked_questions.note_acts(root, sid, m["text"], m["ts"], "message")
+    except Exception:
+        pass  # the message stands in the chat; the daily read takes a report in
     reconcile_replies(root, _ledger_text(root), payload)
     try:
         take_in(root, attempts=1)
@@ -7354,16 +7368,20 @@ def reply_link(sid, at, uuid):
 
 
 def perhaps_note(root, sid):
-    """[(key, line)] for the chat he asked: the questions a reply of its own perhaps answered, with the one command that closes them."""
-    if not any(r.get('t') == 'perhaps' for r in store_rows(root)):
-        return []  # most prompts: no second fold of the store
+    """[(key, line)] for the chat he asked: the questions a reply of its own perhaps answered, with the one command that closes them, and the
+    steps named as his that nobody tried."""
+    import asked_questions
+    lines = store_rows(root)
+    untried = asked_questions.untried(root, sid, lines)
+    if not any(r.get('t') == 'perhaps' for r in lines):
+        return untried  # most prompts: no second fold of the store
     rows = [r for r in store_state(root)[0].values() if r.get('perhaps') and r['state'] in ('open', 'blocked') and r['session'] == sid]
     his = [r for r in rows if r.get('source') == 'his-question']  # his own words about a question put to him, not a reply of ours
     rows = [r for r in rows if r not in his]
     return [('perhaps:' + r['id'] + r['perhaps'][:40], f"[{r['id']}] he wrote something about this question, not read as an answer: \"{r['perhaps']}\" | {' '.join(r['item'].split())[:100]}. Did he decide? "
              f"obligations.py close {r['id']} --evidence \"he typed: <his words>, so <the reply word they mean>\". If not, ask it again by itself") for r in his[:5]] + [
             ('perhaps:' + r['id'], f"[{r['id']}] perhaps answered, still open: \"{' '.join(r['item'].split())[:100]}\" | {r['perhaps']}. Read that reply. Did it answer? "
-             f"obligations.py close {r['id']} --evidence \"{r['perhaps']}: <what it answers>\". If not, answer him now") for r in rows[:5]]
+             f"obligations.py close {r['id']} --evidence \"{r['perhaps']}: <what it answers>\". If not, answer him now") for r in rows[:5]] + untried
 
 
 def dropped_parts(root, now=None, kind='dropped'):

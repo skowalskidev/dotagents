@@ -3,6 +3,7 @@
 
   asked_questions.py show --root DIR [--days N]   read-only: the questions without an answer, last asked first
   asked_questions.py keep --root DIR [--days N]   write them down as rows of source his-question (bin/obligations.py)
+  asked_questions.py tried ID 'Tried: WHAT: "EXACT ANSWER"' --root DIR   note on a step only he can do that we tried it first
 
 A question counts as put to him only when it stands alone: one numbered step, paragraph or table row in the closing block of a
 reply (Your call, Questions, Needs you) that offers one choice with its own reply words. Several choices in one step are bundled:
@@ -14,7 +15,10 @@ answered, and fell off the list when the next day's list was written from memory
 An act only he can do is a row of the same list: a sign-in, an id or a key asked of him on a `Your part:` line or in a numbered
 step of the closing block, or anywhere as `BLOCKED: needs Simon …`. It stays until he types the reply words given with it, or
 it is closed with the proof that he did it or "withdrawn: <why>". 24 Dec 2026: two such acts were asked once, in a chat he
-seldom opens, and fell off every later list.
+seldom opens, and fell off every later list. note_acts() writes it down where it is first said, in a reply or in another agent's message,
+and whoever repeats it finds that row. It holds what was tried before he is asked; without that it reads "not tried yet", and the chat
+that has it gets it back as its own next step. 31 Dec 2026: four agents passed on "only Simon can unlock it" for a key that his
+keychain opened all along, because a locked screen had been read as "it is not there".
 
 Since 28 Dec 2026 the top Orchestrator's reply is read when it is sent: note() writes each ask with reply words down at once, wherever
 it stands in the reply, with its question, what each reply does and our pick. catch_up() reads his next message, and bin/pr_status.py
@@ -25,12 +29,13 @@ a reply word of their own and the subject agree (same()), and only listen() says
 it stands in its row as "not read as an answer", for the Orchestrator to close with his words or to ask again.
 """
 import argparse
+import contextlib
 import hashlib
 import re
 import subprocess
 import sys
 import time
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -40,6 +45,7 @@ SOURCE = "his-question"
 ENDED = ("closed", "withdrawn")
 NEXT = "Put it to him again, alone and with its reply words, or withdraw it with a reason"
 ACT_NEXT = 'Name it on every list until he did it (close with --evidence "done: <proof>"), or withdraw it with a reason'
+TRY_NEXT = "Ours first: try the saved ways and note the answer (asked_questions.py tried); then he is asked"
 
 FENCE = re.compile(r"```.*?(?:```|\Z)|^\s*>[^\n]*$", re.S | re.M)
 STEP = re.compile(r"(?m)^(?=\s{0,3}\d+[.)]\s|\s{0,3}\|)|\n\s*\n(?=\S)")
@@ -53,9 +59,18 @@ ON_THE_PR = re.compile(r"(?:merge|close|hold|ship|land)\b")
 YOUR_PART = re.compile(r"(?mi)^\W{0,4}Your part\b[^:\n]{0,30}:\**[ \t]*(.+)$")
 BLOCKED = re.compile(r"\bBLOCKED\W{0,3}needs?\s+Simon\b[\s:,*]*(?=[A-Za-z#\[])([^\n]{8,300})", re.I)
 HIS_ACT = re.compile(r"\b(?:sign(?:ed)? in|log(?:ged)? ?in|re-?connect|re-?authori[sz]e|authori[sz]e|approve|grant|invite|send|paste|"
-                     r"give|copy|create|add|generate|rotate|buy|pay|unlock|enable|upload|submit|publish|enter)\b", re.I)
+                     r"give|copy|create|add|generate|rotate|buy|pay|unlock|enable|upload|submit|publish|enter|type|run (?:this|it|the (?:line|command|block)))\b", re.I)
 HIS_THING = re.compile(r"\bids?\b|\bproj_|\b(?:key|token|secret|password|passcode|code|console|dashboard|account|permission|access|"
-                       r"certificate|billing|2fa|vault)\b|app store connect|sign(?:ed)?[ -]in|log(?:ged)?[ -]?in", re.I)
+                       r"certificate|billing|2fa|vault|passphrase|keychain|ssh|terminal)\b|app store connect|sign(?:ed)?[ -]in|log(?:ged)?[ -]?in", re.I)
+THE_SENTENCE = r"(?:[^.\n]|\.(?!\s)){0,260}"
+ONLY_HIM = re.compile(rf"\bonly (?:Simon|you) (?:can|knows?|may)\b(?! approve){THE_SENTENCE}", re.I)
+SIMON_DOES = re.compile(rf"\bSimon (?:(?:must|has to|needs to|should) )?(?:signs? in|logs? in|types?|pastes?|enters?|unlocks?|approves?|grants?|adds?|creates?)\b{THE_SENTENCE}")
+SHOWN = re.compile(r"(:\**)[ \t]*\n\s*(?:```\w*\n([^\n`]+)\n```|`([^`\n]+)`[ \t]*(?=\n|\Z))")  # the one line he shall paste
+TRIED = re.compile(r"\btried\b[:,]?\s*([^“\"]{3,200}[“\"][^”\"]{2,200}[”\"])", re.I)
+NOT_OURS = re.compile(r"\bnot ours to try\b\W*([^.\n]{4,160})", re.I)
+UNSEEN = re.compile(r"\blocked screen|screen (?:is|was) locked|interaction is not allowed|time[sd]? ?-?out|unreachable|not reachable|no route to host|connection refused|"
+                    r"could(?:n.t| not) (?:look|read|reach)|can(?:.t|not) be (?:reached|read)|needs[ _]a?[ _]?login", re.I)
+SAVED = re.compile(r"passphrase|keychain|\bssh\b|unlock", re.I)  # such a thing may lie saved on a machine, so an agent can always try it
 REPLY_WITH = re.compile(r"\b(?:reply|say|answer|send)\b[^`\"“\n]{0,40}[`\"“]([^`\"”\n]{2,60})[`\"”]", re.I)
 CELL = re.compile(r"\|\s*`[^`|\n]{2,40}`\s*\|")  # a table row is an ask only with its own reply word
 OUR_ACT = re.compile(r"\b(?:should|may|can|shall|could) (?:I|we)\b|\bdo you want\b|\bwant me to\b", re.I)
@@ -89,10 +104,20 @@ def offered(text):
     return alone, bundled
 
 
+def bare(text):
+    return " ".join(re.sub(r"\*\*|\]\([^)]*\)|\[", "", text).split())
+
+
+def step_body(text):
+    """The text without its fenced blocks, but with the one command that stands under "paste this:"; without it a row does not say what to paste."""
+    from outbound_message import SHELL_START
+    return FENCE.sub("", SHOWN.sub(lambda m: f"{m[1]} `{m[2] or m[3]}`" if SHELL_START.search(m[2] or m[3]) else m[0], text or ""))
+
+
 def act_steps(reply):
     """The acts only he can do that one reply or report asks of him. A choice with reply words is a question, not an act."""
     import obligations
-    body = FENCE.sub("", reply.get("text") or "")
+    body = step_body(reply.get("text"))
     found = [m[1] for m in BLOCKED.finditer(body)]
     if not reply.get("kind"):
         asked = [m[1] for m in YOUR_PART.finditer(body)]
@@ -105,7 +130,27 @@ def act_steps(reply):
             if not (re.match(r"[\W\d]*(?:nothing|none|tap|try|look|walk|test|watch)\b", part, re.I) or OUR_ACT.search(part)
                     or "?" in part and not POLITE.search(part)) and HIS_ACT.search(part) and HIS_THING.search(part):
                 found.append(part)
-    return list(dict.fromkeys(re.sub(r"^\d+[.)]\s*", "", " ".join(re.sub(r"\*\*|\]\([^)]*\)|\[", "", a).split()))[:300] for a in found))
+    # Said in a sentence: "only you know its passphrase", and in an agent's message "Simon unlocks it once with ssh-add".
+    said = [] if found else [m[0] for p in (ONLY_HIM, *([SIMON_DOES] if reply.get("kind") else [])) for m in p.finditer(body)]
+    found += [s for s in said if HIS_THING.search(s) and "?" not in s]
+    return list(dict.fromkeys(re.sub(r"^\d+[.)]\s*", "", bare(a))[:300] for a in found))
+
+
+def tried_in(text):
+    """What was tried before he is asked, with the exact answer, or why no agent can try it; '' without one. A locked screen, a time-out or a
+    machine that is away answered nothing, so it is no try. What may lie saved on a machine is never "not ours to try"."""
+    said, his = TRIED.search(text), NOT_OURS.search(text)
+    if said and not UNSEEN.search(said[1]):
+        return "Tried: " + said[1].strip()
+    return "Not ours to try: " + his[1].strip() if his and not SAVED.search(his[1]) else ""
+
+
+def tries(reply, texts):
+    """{act: its try}: each act has the words from itself to the next one, the first one also those before it."""
+    flat = bare(step_body(reply.get("text")))
+    spots = sorted((max(flat.find(t[:60]), 0), t) for t in texts)
+    ends = [at for at, _ in spots[1:]] + [len(flat)]
+    return {t: tried_in(flat[at if i else 0:end]) for i, ((at, t), end) in enumerate(zip(spots, ends))}
 
 
 def acts(replies):
@@ -114,12 +159,14 @@ def acts(replies):
     for r in sorted(replies, key=lambda r: r["t"]):
         if r.get("kind") == "brief":
             continue
-        for text in act_steps(r):
+        steps = act_steps(r)
+        held = tries(r, steps)
+        for text in steps:
             words = [w for w in (plain(x) for x in REPLY_WITH.findall(text)) if w]
-            new = dict(words=words, text=text, prs=sorted(set(PR.findall(text))), first=r["t"], last=r["t"], times=1, sid=r["sid"], act=True)
+            new = dict(words=words, text=text, prs=sorted(set(PR.findall(text))), first=r["t"], last=r["t"], times=1, sid=r["sid"], act=True, tried=held[text])
             old = next((q for q in out if same(q, new)), None)
             if old:
-                old.update(words=list(dict.fromkeys(old["words"] + words)), text=text, last=r["t"], times=old["times"] + 1)
+                old.update(tried=new["tried"] or old["tried"], words=list(dict.fromkeys(old["words"] + words)), text=text, last=r["t"], times=old["times"] + 1)
             else:
                 out.append(new)
     return out
@@ -294,6 +341,9 @@ def own(words):
     return {w for w in words if not set(w.split()) <= COMMON}
 
 
+HOW = frozenset("paste type run press enter return open click reply once line command terminal window tab space herdr mac simon only know then".split())  # of every step
+
+
 def subject(question, besides=()):
     """What a question is about, without the words every question has and those of `besides`."""
     return {w for w in plain(question["text"]).split() if len(w) > 2} - COMMON - ASKING - SMALL - {t for w in besides for t in w.split()}
@@ -308,13 +358,14 @@ def same(a, b):
     """One question asked twice: a reply word of its own in common and the same subject (one says all that the other is about: order 4411 is
     not order 4412); the same pull request is not enough, one act on it by its number is. With common reply words alone ("yes", "keep it") the words and the question must be the same. In doubt they are two: a
     question that stands twice costs a line, two in one row lose one (28 Dec 2026).
-    One act asked twice: half of the shorter wording's words stand in the other."""
+    One act asked twice: half of the shorter wording's words stand in the other, those of every step apart. 31 Dec 2026: "paste this in a
+    Terminal window and type your Mac password" and the passphrase of a key became one row, and the first of the two was lost."""
     if bool(a.get("act")) != bool(b.get("act")):
         return False
     if a["prs"] and b["prs"] and not set(a["prs"]) & set(b["prs"]):
         return False
     if a.get("act"):
-        x, y = ({w for w in plain(q["text"]).split() if len(w) > 2 and w not in SMALL} for q in (a, b))
+        x, y = ({w for w in plain(q["text"]).split() if len(w) > 2 and w not in SMALL | HOW} for q in (a, b))
         return x == y or len(x & y) >= max(3, min(len(x), len(y)) / 2)
     if one_act(a, b):
         return True
@@ -659,6 +710,78 @@ def row_for(store, ask, sid, at, elsewhere):
                 item=(" / ".join(words) + ": " + (whole["question"] or whole["about"]))[:900], next=NEXT, **{k: whole[k] for k in ASK_PARTS}, **({"perhaps": old["perhaps"]} if still and old.get("perhaps") else {}))
 
 
+def act_row(store, q, old):
+    """The row of a step only he can do, new or `old` with what was tried since."""
+    still = bool(old and old["state"] not in ENDED)
+    tried = q.get("tried") or still and old.get("tried") or ""
+    text = q.get("whole", q["text"])
+    return dict(t="open", ts=old["ts"] if still else q["last"] if old else q["first"], id=old["id"] if old else store.new_id("a", [], q["prs"], q["text"]), source=SOURCE,
+                owner="simon", session=old["session"] if still else q["sid"], pr="", prs=q["prs"], reply_words=q["words"], act=True, tried=tried,
+                item=f"only he can{'' if tried else ', not tried yet'}: {text}", next=ACT_NEXT if tried else TRY_NEXT)
+
+
+def note_acts(root, sid, text, at, kind=""):
+    """Write each step for him down where it is first said: in a reply, or with a `kind` in another agent's message. One that stands already
+    takes only the try it lacked, one that was closed opens again. Returns the ids written."""
+    import obligations
+    import pr_status
+    if not kind:
+        with contextlib.suppress(ValueError):
+            text = pr_status.split_glance_table(text or "")[1]  # the status repeats what is open
+    found, out = acts([dict(t=at, sid=sid, text=text, kind=kind)]), []
+
+    def stands(store, q):
+        old = store.twin(q)
+        return old and (at <= store.shut.get(old["id"], old)["ts"] or answered_before(old, store.shut.get(old["id"], {}), q, at) if old["state"] in ENDED
+                        else old.get("tried") or not q["tried"])
+
+    if not found or all(map(partial(stands, Store(root)), found)):
+        return out  # the usual case, and it holds no lock while the store is read
+    with obligations.store_lock(root, blocking=False):
+        store = Store(root)
+        for q in found:
+            if stands(store, q):
+                continue
+            row = act_row(store, q, store.twin(q))
+            obligations.append_locked(root, row)
+            store.keep(row)
+            out.append(row["id"])
+    return out
+
+
+def key_is_open(row):
+    """The step is about a machine's key, and the ssh agent of his Mac holds it now: nobody has to unlock anything."""
+    import tab_resume
+    text = row["item"]
+    if not SAVED.search(text) or not tab_resume.his_mac():
+        return False
+    files = [f for name, some in tab_resume.keys().items() for f in some if re.search(rf"\b{re.escape(name)}\b|\b{re.escape(Path(f).name)}\b", text)]
+    return any(map(tab_resume.in_agent, files))
+
+
+def untried(root, sid, lines):
+    """[(key, line)] for the chat that holds a step nobody tried yet, with the way it was opened last time. One whose key is open is closed.
+    It reads the lines of the store as they stand: folding them all once more at every prompt costs a second."""
+    import obligations
+    held, done, out = {}, {}, []
+    for r in sorted((r for r in lines if r.get("t") == "close" or r.get("t") == "open" and r.get("act") and not r.get("on_machine")), key=lambda r: r.get("ts") or 0):
+        if r["t"] == "open":
+            held[r["id"]] = r
+        elif held.pop(r.get("id"), None) and str(r.get("evidence", "")).startswith("done"):
+            done[r["id"]] = f" Last time: {r['evidence'][:160]}."
+    for ident, r in held.items():
+        if r.get("tried"):
+            continue
+        if key_is_open(r):
+            obligations.store_add(root, dict(t="close", id=ident, ts=time.time(), evidence="done: the key is open in the ssh agent, read by asked_questions.py"))
+        elif r.get("session") == sid:
+            out.append(("untried:" + ident, f"[{ident}] named as a step only Simon can do, and no try stands with it: \"{r['item'].partition(': ')[2][:160]}\".{done.get(ident, '')} Try it now: "
+                        f"the saved route or keychain, and the way it worked last time. It works: obligations.py close {ident} --evidence \"done: <how>\". It does not: asked_questions.py tried {ident} "
+                        "'Tried: <what>: \"<exact answer>\"', then ask him. A locked screen, a time-out or a machine that is away is no answer: look again later. His own account's sign-in, "
+                        "his money, his yes or his phone: 'Not ours to try: <which>'"))
+    return out[:5]
+
+
 def note(root, sid, text, at, listed_prs=None, store=None):
     """Write the asks of one sent reply down, each once: put again it keeps its first time and takes what was missing. A closed one opens
     again when it is put again, but not one that he answered. `listed_prs`: pull requests whose row in the status shows their asks already."""
@@ -859,16 +982,16 @@ def keep(root, days=3, now=None, since=0):
     opened = closed = 0
     for q in alone:
         old = store.twin(q)
-        if q["last"] < since or old and (old["state"] not in ENDED or q["last"] <= shut.get(old["id"], now)):
+        still = bool(old and old["state"] not in ENDED)
+        if q["last"] < since or still and (old.get("tried") or not q.get("tried")) or old and not still and q["last"] <= shut.get(old["id"], now):
             continue
         if old and answered_before(old, store.shut.get(old["id"], {}), q, q["last"]):
             continue
-        if over(q if not old else {**q, "first": shut[old["id"]]}):
+        if over(q if not old else {**q, "first": shut.get(old["id"], old["ts"])}):
             continue
-        ident = old["id"] if old else store.new_id("a" if q.get("act") else "q", [] if q.get("act") else q["words"], q["prs"], q["text"])
-        row = dict(t="open", ts=q["last"] if old else q["first"], id=ident, source=SOURCE, owner="simon", session=q["sid"], pr="",
-                   prs=q["prs"], reply_words=q["words"], item=("only he can" if q.get("act") else " / ".join(q["words"])) + ": " + q.get("whole", q["text"]),
-                   next=ACT_NEXT if q.get("act") else NEXT, **({"act": True} if q.get("act") else {}))
+        row = act_row(store, q, old) if q.get("act") else dict(
+            t="open", ts=q["last"] if old else q["first"], id=old["id"] if old else store.new_id("q", q["words"], q["prs"], q["text"]), source=SOURCE, owner="simon",
+            session=q["sid"], pr="", prs=q["prs"], reply_words=q["words"], item=" / ".join(q["words"]) + ": " + q.get("whole", q["text"]), next=NEXT)
         obligations.store_add(root, row)
         store.keep(row)
         opened += 1
@@ -902,7 +1025,7 @@ def daily(root, now=None):
     missing = [r for r in obligations.ours(obligations.store_state(root)[0].values()) if r.get("source") == SOURCE and r["state"] == "open"
                and not listed(of_row(r), text)]
     return ([f"- {r['id']} | asked {time.strftime('%d %b', time.localtime(r['ts']))}, "
-             + (f"not done, not on your newest list | {r['item'][:120]}" if r.get("act") else
+             + (f"not done{'' if r.get('tried') else ', not tried yet'}, not on your newest list | {r['item'][:120]}" if r.get("act") else
                 f"no answer, not on your newest list | {' / '.join(r.get('reply_words') or [])[:100] or r['item'][:100]}")
              for r in sorted(missing, key=lambda r: -r["ts"])]
             + [f"- asked together with others in one step, put it alone | {b[:100]}" for b in last.get("bundled") or ()])
@@ -910,11 +1033,26 @@ def daily(root, now=None):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description="Questions put to Simon that he has not answered.")
-    p.add_argument("mode", choices=("show", "keep"))
+    p.add_argument("mode", choices=("show", "keep", "tried"))
+    p.add_argument("id", nargs="?")
+    p.add_argument("words", nargs="?", default="")
     p.add_argument("--root", required=True)
     p.add_argument("--days", type=float, default=14)
     a = p.parse_args(argv)
     root = Path(a.root).expanduser()
+    if a.mode == "tried":
+        import obligations
+        with obligations.store_lock(root):
+            store, held = Store(root), tried_in(a.words)
+            row = store.rows.get(a.id)
+            if not row or not row.get("act") or row["state"] in ENDED:
+                p.error("no open step with this id")
+            if not held:
+                p.error("say 'Tried: <what>: \"<exact answer>\"' or 'Not ours to try: <his account, money, yes or phone>'. A locked screen or a time-out is no answer, "
+                        "and a saved key can always be tried")
+            obligations.append_locked(root, act_row(store, {**of_row(row), "tried": held}, row))
+        print(f"{a.id}: {held}")
+        return 0
     if a.mode == "keep":
         opened, closed, bundled = keep(root, a.days)
         print(f"{opened} written down, {closed} ended, {len(bundled)} stood bundled")

@@ -320,8 +320,10 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   merged or closed PR settles only a question about merging, closing or holding that PR. TEST: the daily list names zero open
   questions that the newest list of questions leaves out (the fix for a choice asked on two days, never answered and lost).
 - DO keep an act only he can do on every list: a sign-in, an id or a key asked of him on a `Your part:` line or in a step
-  of the closing block, or anywhere as `BLOCKED: needs Simon …`, is a `his-question` row until he types its reply words, or
-  you close it with `--evidence "done: <proof>"` or `"withdrawn: <why>"`. TEST: `bin/asked_questions.test.py` (24 Dec 2026:
+  of the closing block, or anywhere as `BLOCKED: needs Simon …` or "only Simon can …", is a `his-question` row until he types its reply words, or
+  you close it with `--evidence "done: <proof>"` or `"withdrawn: <why>"`. It reads `not tried yet` and is held back from him until it holds
+  `Tried: <what>: "<exact answer>"` (in the reply, or `asked_questions.py tried <id>`) or
+  `Not ours to try: <his account, money, yes or phone>`. TEST: `bin/asked_questions.test.py` (24 Dec 2026:
   two such acts were asked once and fell off every later list).
 - A worker's report closes by itself once its PRs ended, never when it holds what a merge does not settle: a promise for
   after it, a ticket to file, a choice of his, work that was not pushed. A row somebody gave a next step stays with its

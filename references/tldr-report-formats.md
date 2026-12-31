@@ -78,7 +78,7 @@ EXAMPLE:
 
 ~~~
 Action needed: start the worker once
-Only you can run this: the permission check refused it for every agent.
+Only you can run this: the permission check refused it for every agent. Tried: start-worker.sh: "denied by policy".
 Paste it in Herdr tab `worker-a setup`.
 
 ```sh
