@@ -425,6 +425,8 @@ def read_chat(path, since, until, origin_root, workers, sends, offset=0):
             if not brief and since <= t <= until:
                 raw = (row.get("attachment") or {}).get("prompt") or (row.get("message") or {}).get("content") or ""
                 pasted = {} if typed_messages.own_text(text_of(raw)) else {"pasted": True}  # a paste and nothing typed beside it
+                if PASTE_TAG.search(text_of(raw)):
+                    pasted["raw"] = text_of(raw)  # says which of the words he pasted
                 mine.append({"t": t, "sid": path.stem, "text": text, "origin_root": origin_root, "transcript": str(path), **pasted})
     return mine, answers, briefs, end
 
@@ -1203,7 +1205,7 @@ def read_asks(got, by_id, meter):
         out.append((m["id"], {"quote": str(a["quote"]), "ask": str(a.get("ask") or a["quote"]),
                               "type": a.get("type") if a.get("type") in ("do", "question", "rule", "hold") else "do", "again": a.get("again") is True,
                               "tells": a.get("gives") == "text", "config": a.get("about") == "config", "words": [str(w) for w in a.get("words") or []],
-                              "prs": [int(n) for n in a.get("prs") or [] if str(n).isdigit()]}))
+                              "prs": [int(n) for n in a.get("prs") or [] if str(n).isdigit()], "does": brings(a, m.get("own", m["text"])), **({"first": True} if goes_first(a, m["text"]) else {})}))
     return out
 
 
@@ -1245,13 +1247,45 @@ def list_asks(said, model, meter, memory):
     return [{"id": f"a{n}", **a} for n, a in enumerate(asks, 1)], [m["id"] for m in said if m["id"] not in listed]
 
 
-def list_parts(text, model, now):
-    """(the parts of one message, whether its first row stays). One call of the smallest model; without an answer, for an empty answer and for
+LISTED_RULE = """
+Give each ask two more fields.
+"does": a list with EVERY word below that fits what doing the ask brings about.
+"work": something is built, changed, fixed, checked or found out, and his words say themselves what. Taking a part out of a screen or out of code is work too.
+"pays": money moves (pay, buy, refund, charge). "writes": a person gets a message, a mail, a post or a comment. "access": a person or program gets or loses access, or a key, password or role changes.
+"deletes": data, files, accounts or records go away. "merges": a branch, change or pull request goes in. "live": something is deployed, published, switched on or run where real users or real data are.
+"others": the words are someone else's that he quotes or pastes. "unclear": an idea or a maybe, half a sentence, a question, or only "it" or "this" says what it is about.
+"first": true only when he says that it goes before all his other work ("this first", "top priority", "drop everything for this"); never for the order of steps inside one ask, for "not this first", or for "ask me first"."""
+
+# Nothing but "this first": the model lists no ask in it (tried 31 Dec 2026), so the code reads it. A name goes through the model.
+MOVES_ALONE = re.compile(r"\W*(?:(?:please|ok(?:ay)?|do|make|put|and)\W+)*(?:th(?:is|at)(?: one)?|it|#\d+)\s+(?:(?:goes|comes|is|as|at|on)\s+)?(?:first|(?:the )?top(?: priority)?|number (?:1|one))"
+                         r"(?:\W+(?:please|now))?[^\w?]*", re.I)
+NOT_FIRST = re.compile(r"(?:\b(?:not|never|ask|tell|wait|me|check with)\b|n't\b)[^.;!?\n]{0,40}\b(?:first|top|number (?:1|one))\b", re.I)
+QUOTED = re.compile(r"[\"“„][^\"“”„]+[\"”“]")
+
+
+def brings(a, own):
+    """What doing this ask brings about. ["work"] alone is plain work, all else its lead decides. Words that stand in a paste or a quotation are nobody's order yet."""
+    said, does = flat(a["quote"]), a.get("does")
+    if said not in flat(own) or any(said in flat(q[0]) for q in QUOTED.finditer(own)):
+        return ["others"]
+    return sorted(set(map(str, does))) if isinstance(does, list) else []
+
+
+def goes_first(a, text):
+    """He puts it before all else, and the words before it in that sentence don't turn it round ("ask me first")."""
+    before = str(text).partition(str(a["quote"]))[0] if str(a["quote"]) in str(text) else ""
+    return a.get("first") is True and not NOT_FIRST.search(re.split(r"[.;!?\n]", before)[-1] + str(a["quote"]))
+
+
+def list_parts(text, model, now, raw=None):
+    """(the parts of one message, whether its first row stays). `raw`: the message with the marks of what he pasted. One call of the smallest model; without an answer, for an empty answer and for
     a message too long to read whole, the first row stays and nothing stands in its place."""
     if len(text) > BATCH_CHARS:
         return [], True
-    got, _ = model(LIST_RULES, f"=== m1 | {local(now)} ===\n{text}", "mechanic")
-    return every_sentence(text, [a for _, a in read_asks(got, {"m1": {"id": "m1", "text": text}}, {"not his words": 0})])
+    if MOVES_ALONE.fullmatch(text):
+        return [dict(quote=text.strip(), ask=text.strip(), type="do", tells=False, first=True, prs=[int(n) for n in re.findall(r"(?:#|/pull/)(\d+)", text)])], False
+    got, _ = model(LIST_RULES + LISTED_RULE, f"=== m1 | {local(now)} ===\n{text}", "mechanic")
+    return every_sentence(text, [a for _, a in read_asks(got, {"m1": {"id": "m1", "text": text, "own": typed_messages.own_text(text if raw is None else raw)}}, {"not his words": 0})])
 
 
 IMAGE_MARK = re.compile(r"\[Image #\d+\]")
@@ -1319,13 +1353,37 @@ def typed(payload, model=auditor.model):
             obligations.took(kept, "ask")
         return ""
     root = obligations._root(payload.get("cwd"))
-    ident = obligations.write_message(root, sid, at, text, os.environ.get("HC_TERMINAL_ID", ""), payload.get("transcript_path") or "")
+    ident = obligations.write_message(root, sid, at, text, os.environ.get("HC_TERMINAL_ID", ""), payload.get("transcript_path") or "", bool(PASTE_TAG.search(payload["prompt"])))
     if kept:  # its row stands: hooks/prompt-intake.sh need not keep it for this reader
         note_chat(payload, at)
         obligations.took(kept, "ask")
     if not quota_resume.soft_stop("claude"):
-        obligations.write_parts(root, ident, *list_parts(text, model, at))
+        obligations.write_parts(root, ident, *list_parts(text, model, at, payload["prompt"]))
+        enlist(root)
     return ident
+
+
+def enlist(root="", send=None, away=False):
+    """What he typed goes on the one list of open work at once; what doesn't get there now goes with the next pass (_watch), which also tells
+    the lead (`send`) what nobody has yet. Without a folder: the rows of this machine's queue.
+    None: the database is `away`, and only the lead was told."""
+    import config_db
+    import priorities
+    if config_db.of_a_test():
+        return ""
+    said = []
+    steps = [(True, lambda: priorities.enlist(root)), (True, lambda: priorities.pulls(root)), (False, lambda: send and priorities.remind(root, send, ask=not away))]
+    for on_database, step in steps if root else [(True, lambda: priorities.fill_when_new(HERE.parent))]:
+        if away and on_database:
+            continue
+        try:
+            said.append(step())
+        except config_db.Away as why:
+            print(f"priorities: {why}", file=sys.stderr)
+            away = True
+        except (Exception, SystemExit) as why:  # noqa: BLE001 - his row stands already, and a pass that fails here must not end the ones after it
+            print(f"priorities: {type(why).__name__}: {why}", file=sys.stderr)
+    return None if away else "; ".join(filter(None, said))
 
 
 # ------------------------------------------------------------------ nothing he types gets lost (30 Dec 2026)
@@ -1532,7 +1590,7 @@ def _watch(now, send):
         except (OSError, ValueError, KeyError):
             continue
         found += [dict(t=m["t"], sid=m["sid"], text=m["text"], path=path, folder=chat["folder"], terminal=chat.get("terminal", ""),
-                       login=chat.get("login", "")) for m in mine
+                       login=chat.get("login", ""), **({"raw": m["raw"]} if m.get("raw") else {})) for m in mine
                   if obligations.his_typing(m["text"]) and not m["text"].startswith(sub_brief())]
     found = [dict(m, sids=sorted(m["sids"])) for m in once(sorted(found, key=lambda m: m["t"]), {})]
     new = []
@@ -1585,7 +1643,7 @@ def _watch(now, send):
         pending = saved_file.suffix == ".json" and saved_file.exists()
         if not row and not pending and now - m["t"] >= LIST_AFTER_S and not m.get("listed"):
             m["listed"] = obligations.list_in_background(
-                dict(session_id=m["sid"], transcript_path=m["path"], cwd=m["folder"], prompt=m["text"]), at=m["t"],
+                dict(session_id=m["sid"], transcript_path=m["path"], cwd=m["folder"], prompt=m.get("raw") or m["text"]), at=m["t"],
                 whose=dict(CLAUDE_PROJECT_DIR=m["folder"], HC_TERMINAL_ID=m["terminal"], CLAUDE_CONFIG_DIR=m["login"]))
         if now - m["t"] < obligations.SAVED_LATE_S:
             keep.append(m)
@@ -1632,6 +1690,9 @@ def _watch(now, send):
     for name in broken:  # told, and kept for a person: no reader takes it up again
         with contextlib.suppress(OSError):
             (STATE_DIR / "prompts" / name).replace(STATE_DIR / "prompts" / (name + ".broken"))
+    away = False
+    for root in ["", *{*roots.values(), *map(str, obligations.store_roots())}]:  # last: a database that is away keeps no message of his from being looked at, and is asked once
+        away = enlist(root, send, away) is None
     return len(unsent) - len(held_back)
 
 

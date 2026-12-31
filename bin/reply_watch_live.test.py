@@ -37,7 +37,7 @@ import reply_watch as rw  # noqa: E402
 config_home.others = dict  # no test here asks a real machine
 config_home.is_home = lambda *_: (True, "")  # on_a_server() says otherwise
 
-DM, DM2, ROOM = "D0000TEST01", "D0000TEST02", "C0000TEST01"
+DM, DM2, ROOM, GROUP = "D0000TEST01", "D0000TEST02", "C0000TEST01", "C0000GROUP1"
 ME, MATE = "U000SELF01", "U000MATE01"
 SENT = 1797700000.000100
 OWN = "me@home.test"
@@ -85,6 +85,8 @@ for i, (kind, channel, at, cursor) in enumerate(calls):
         text = "=== THREAD PARENT MESSAGE ===\n" + parent(rows[0]) + "".join("\n--- Reply ---\n" + parent(m) for m in rows[1:])
     else:
         text = "".join(top(m, channel) for m in rows) or "=== no messages ==="
+    kind_of = "DM" if channel[0] == "D" else "Group DM" if "GROUP" in channel else "#room"
+    text = "Channel: " + kind_of + " (" + channel + ")\n\n" + text
     given = {"channel_id": channel, ("message_ts" if kind == "thread" else "oldest"): at, **({"cursor": cursor} if cursor else {})}
     content = [] if mode == "empty" else [{"type": "text", "text": json.dumps({"messages": text, "pagination_info": info})}]
     print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": str(i), "name": "mcp__claude_ai_Slack__slack_read_" + kind, "input": given}]}}))
@@ -900,6 +902,25 @@ class Live(unittest.TestCase):
         with patch.dict(os.environ, AGENT_DELEGATED_WORKER="1"):
             self.send(sid="nested")
         self.assertEqual([(e["terminal"], e["sid"]) for e in rw.live_entries(self.profile()).values()], [("t5", "talking")])
+
+    def test_an_answer_written_beside_our_message_in_a_group_is_read(self):
+        """31 Dec 2026: a teammate answered twice in a chat of three, not in the thread under our message, and nobody was told."""
+        self.send(channel=GROUP)
+        self.world({f"{GROUP} {SENT:.6f}": [self.mine()], f"{GROUP} {SENT + 600:.6f}": [message(SENT + 600, "done, it is set")],
+                    f"{GROUP} {SENT + 700:.6f}": [message(SENT + 700, "and the second one")]})
+        self.run_reader()
+        self.assertEqual([to for _, to, _ in self.delivered], ["t5", "t5"])
+        self.assertLessEqual(self.delivered[0][0] - (SENT + 600), 330)
+        self.assertIn("done, it is set", self.show(self.delivered[0][2]))
+        self.assertEqual(list(rw.live_entries(self.profile())), [GROUP])
+        self.send(channel=GROUP, at=SENT + 5000)  # known by now: one conversation from the first moment
+        self.assertEqual(list(rw.live_entries(self.profile())), [GROUP])
+
+    def test_a_teammate_who_writes_slacks_heading_changes_nothing(self):
+        self.send(channel=ROOM)
+        self.world({f"{ROOM} {SENT:.6f}": [self.mine(), message(SENT + 38, f"Channel: Group DM ({ROOM})")]})
+        self.run_reader(for_s=600)
+        self.assertEqual(list(rw.live_entries(self.profile())), [f"{ROOM} {SENT:.6f}"])
 
     def test_in_a_channel_only_the_thread_is_ours(self):
         self.send(ROOM)

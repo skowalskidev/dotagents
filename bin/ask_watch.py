@@ -100,7 +100,7 @@ def ask_rows(item, rows):
     out = []
     for r in rows:
         label = r.get('label') or ''
-        if (label == 'ob %s' % item['id'] or r.get('ask_id') == item['id']
+        if (label == 'ob %s' % item['id'] or item['id'] in (r.get('ask_id'), r.get('typed'))
                 or str(r.get('source_id') or '').endswith('/ob/' + item['id'])):
             out.append(r)
         elif item.get('merge_order') and pr and label.startswith('merge') and pr in PR_RE.findall(label):
@@ -276,6 +276,8 @@ def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None, terms=()):
         age = ts - state[key]['moved_at']
         if live_owner(matched, pr, alive, item, terms) or age < interval(item):
             continue
+        if any(r.get('typed') == item['id'] for r in matched):
+            continue    # its lead queued it
         if (item.get('late') or ts - (item.get('since') or ts) > WINDOW_S) and not item.get('merge_order'):
             older += 1
             continue

@@ -18,6 +18,10 @@ library choice".
 
 ## Source order, most trusted first
 
+0. For a way we may already have (a tool, a connection, a setup, a process): the page of this config or project that owns it, found by a search
+   over `references/` and `docs/`. Name it in the answer. A better way changes that page on evidence, with the old way and the reason in the
+   commit; it is never decided beside it in a chat. (On 31 Dec 2026 two leads and two judges weighed how a new machine should reach the shared
+   database, asked Simon twice and picked a detour; its page had held the answer since 27 Dec, and no step of the machine setup named it.)
 1. The vendor's own docs and changelog for the thing being used.
 2. The project's own issue tracker — where "documented but broken" lives, and the single highest-value
    source when behaviour contradicts the docs.
@@ -88,8 +92,9 @@ asked of Simon on a read made THIS turn at the claim's primary source,** or pref
 | how a vendor behaves, what it needs from a human | the vendor's own docs (§ Claims about third parties) |
 | which package or approach is best | `/sk:meta-verify-best-most-popular-approaches-online` |
 
-**DO check a claim that drives Simon's call a second, independent way** (a second query, the code path
-that writes the number, the owner's docs) before it reaches him, and name both reads in one line.
+**DO check a claim that drives Simon's call a second, independent way** (one that could show it wrong:
+who is counted and from which day, not the total again; what people saw, not the code or the PR text; for a cause, the case without
+it) before it reaches him, and name both reads in one line. The state of code, a PR or a switch needs only its own source.
 Absence, timing and count claims also follow `references/code-best-practices.md` § Claims from complete reads.
 **DO treat a worker's or teammate's report as a candidate, never a read:** before relaying its inference
 as fact or recommending an irreversible step on it ("lock in", "delete", "merge"), re-read the claim at
@@ -174,8 +179,8 @@ flag, a file path) needs none, and neither does a Light change's build, review o
 (`references/testing-strategy.md` § Size the checks to the change): it moves no money, access or data.
 A Hotfix diff's ship verdict takes one judge, from the provider that did not write it
 (`references/testing-strategy.md` § Hotfix tier).
-DO give each judge the raw evidence: the question, the query output, the source rows or files, and
-the primary-source links. DON'T give a judge the author's conclusion or another judge's answer before
+DO give each judge the raw evidence: the question, the query output, the source rows or files, the
+primary-source links, and the written way of this config on it (§ Source order). DON'T give a judge the author's conclusion or another judge's answer before
 it has written its own.
 DO brief a design-fidelity judge with the inputs and pass bar in `references/workflow-loops.md` § Build
 from a supplied design source; restate none of them here.

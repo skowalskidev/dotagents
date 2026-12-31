@@ -4100,6 +4100,13 @@ def cmd_park(args):
     import work_queue
     if args.state == 'paused' and not args.machine:
         raise SystemExit('park --state paused needs --machine: the machine the paused worker runs on')
+    typed = getattr(args, 'typed', '')
+    if typed:
+        import obligations
+        said = obligations.typed_words(typed)
+        if not said:
+            raise SystemExit('park --typed %s: no open ask of his that was read as plain work has this id' % typed)
+        args.brief = args.brief or 'Do this, asked by Simon: "%s" (%s)' % (said, typed)
     given = str(Path(args.cwd or os.getcwd()).expanduser())
     cwd = str(Path(given).resolve())
     try:
@@ -4131,10 +4138,12 @@ def cmd_park(args):
             print('park: %s; the balance decides when it starts' % unused, file=sys.stderr)
     with work_queue.queue_lock():
         rows = [r for r in read_parked() if r.get('label') != args.label]
+        if twin := next((r for r in rows if typed and r.get('typed') == typed), None):
+            raise SystemExit('park --typed %s: it is queued already, as "%s"' % (typed, twin['label']))
         rows.append({'label': args.label, 'state': args.state, 'priority': args.priority, 'machine': args.machine,
                      'worker': args.worker, 'boundary': boundary, 'kind': args.kind, 'at': time.time(),
                      **pin, 'cwd': cwd, 'brief': args.brief, 'owner': args.owner, 'where': args.where,
-                     **({'size': args.job} if getattr(args, 'job', None) else {}), **({'project_origin': far} if far else {})})
+                     **({'size': args.job} if getattr(args, 'job', None) else {}), **({'project_origin': far} if far else {}), **({'typed': typed} if typed else {})})
         _write_rows(parked_path(), rows)
     print('parked %s (%s, %s) on %s' % (args.label, args.state, args.priority, args.machine or 'any machine'))
     return 0
@@ -5179,6 +5188,7 @@ def main(argv=None):
     p.add_argument('--kind', choices=sorted(KINDS))
     p.add_argument('--job', choices=('small', 'big'), help='declared execution size, retained by the queue')
     p.add_argument('--brief', help='the self-contained brief a worker starts from (bin/work_queue.py next prints it)')
+    p.add_argument('--typed', default='', help="the id of the ask he typed that this row does: both are one row on the list (bin/priorities.py), and without --brief his words are the brief")
     p.add_argument('--owner', help='who owns the deliverable: the hc address of the worker whose follow-up it is')
     p.add_argument('--where', default='any', choices=WHERE,
                    help='mac: iOS/Xcode, phone walks, prod or Stripe-test logins only the Mac holds; any: server-ok')

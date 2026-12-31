@@ -80,10 +80,10 @@ class Noticed(unittest.TestCase):
 
     def test_answers_to_him_are_read_by_their_median(self):
         import reply_shape
-        closing = lambda *words: (1, [("t", "answer", n) for n in words] + [("t", "agent or job", 900), ("t", "other", 20),  # noqa: E731
-                                      ("t", "agent or job", 0), ("t", "asked in full", 900)])
+        closing = lambda *words: (1, [("t", "answer", n, n == 130) for n in words] + [("t", "agent or job", 900, True),  # noqa: E731
+                                      ("t", "other", 20, False), ("t", "agent or job", 0, False), ("t", "asked in full", 900, False)])
         with mock.patch.object(reply_shape, "recent_closings", return_value=closing(30, 40, 50, 60, 130)):
-            self.assertEqual(noticed.long_answers(1, NOW), (0, 5, {"median": 50, "unasked": 2, "unasked_words": 920}),
+            self.assertEqual(noticed.long_answers(1, NOW), (0, 5, {"median": 50, "unasked": 2, "unasked_words": 920, "taken_back": [1, 1]}),
                              "the median is of answers only; turns he did not start are counted beside it, an empty one is none")
         for words, holds in (((40,) * 9 + (130,), True), ((40,) * 8 + (130,) * 2, True), ((80,) * 10, False)):
             with mock.patch.object(reply_shape, "recent_closings", return_value=closing(*words)), \
@@ -91,7 +91,8 @@ class Noticed(unittest.TestCase):
                     mock.patch.object(noticed, "late_merges", return_value=(0, 1)), mock.patch.object(noticed, "wrong_machine", return_value=(0, 1)):
                 row = {r["result"]: r for r in noticed.measure(1, NOW)}["long-answers"]
             self.assertEqual(row["holds"], holds, words)
-        self.assertEqual(noticed.text(row), "answers to him: 10, median 80 words; turns he did not start: 2 replies, 920 words")
+        self.assertEqual(noticed.text(row), "answers to him: 10, median 80 words; turns he did not start: 2 replies, 920 words; 0 and 1 take an earlier "
+                                             "answer back")
 
     def test_orders_typed_twice_or_still_waiting_are_late(self):
         import decision_ledger
