@@ -5,8 +5,8 @@
 #
 #   bin/remote-box-preflight.sh <user@host> [identity file] [--startup-risk]
 #
-# Prints one `ok:` line per passing check and one `FIX (Simon):` line per failing one; exits 1 when
-# any FIX line printed. REMOTE_BOX_SSH and REMOTE_BOX_SSH_ADD override the binaries (tests).
+# Prints one `ok:` line per passing check and one `FIX (Simon):` line per failing one, `LATER:` for one that can't be
+# read now; exits 1 when any FIX or LATER line printed. REMOTE_BOX_SSH and REMOTE_BOX_SSH_ADD override the binaries (tests).
 set -uo pipefail
 target="${1:?usage: remote-box-preflight.sh <user@host> [identity file]}"
 key=""
@@ -28,8 +28,14 @@ opts=(-o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new)
 if [ -n "$key" ]; then
   fp="$(ssh-keygen -lf "$key.pub" 2>/dev/null | awk '{print $2}')"
   if [ -n "$fp" ] && ! "$SSH_ADD" -l 2>/dev/null | grep -qF "$fp"; then
-    echo "FIX (Simon): load the key once into the agent and Keychain: ssh-add --apple-use-keychain $key"
-    fail=1
+    # The saved way first: he is asked only when his keychain was read and holds no passphrase for it (31 Dec 2026: asked for one that was there).
+    case "$(python3 "$(dirname "$0")/tab_resume.py" key "$key" 2>/dev/null)" in
+      opens) echo "ok: his keychain opens the key" ;;
+      unseen) echo "LATER: the keychain can't be read now, as behind a locked screen, so it is open whether he stored the passphrase. Run this again when the screen is open"
+              fail=1 ;;
+      *) echo "FIX (Simon): load the key once into the agent and Keychain: ssh-add --apple-use-keychain $key"
+         fail=1 ;;
+    esac
   else
     echo "ok: key in the agent"
   fi

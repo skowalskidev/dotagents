@@ -859,6 +859,11 @@ def fleet_command(cmd, root, sid):
             import unanswered
             unanswered.start_due()
             return ()
+        def machines():
+            # One that dropped off comes back with its saved key: after a restart, at the end of a rest order, when the screen opens.
+            import tab_resume
+            tab_resume.start_look()
+            return ()
         def orders():
             import decision_ledger
             decision_ledger.retry_sync(root)
@@ -869,6 +874,7 @@ def fleet_command(cmd, root, sid):
             collectors.insert(0,('lost-messages',lambda:lost_messages(root,sid)))
             collectors.insert(1,('orders',orders))
             collectors.insert(2,('replies',replies))
+            collectors.insert(3,('machines',machines))
             collectors.extend([('hooks',lambda:[hook_reading(time.time())]),('deploys',lambda:[deployed_reading()]),
                                ('config-outcomes',lambda:[outcome_verification.scan_acceptance()]),('health',lambda:health_pass(root,parent)),
                                ('restarts',restarts),('unanswered',missed)])
