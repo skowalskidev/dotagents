@@ -4585,7 +4585,7 @@ def event_key(payload):
     return hashlib.sha256(json.dumps([event, native], sort_keys=True).encode()).hexdigest()
 
 
-SUCCESSOR_S = 600  # a branch started 11 s after its session ended; closing a chat and resuming it by hand takes minutes
+SUCCESSOR_S = 600  # a branch started 11 s after its session ended
 
 
 def left_subscription(marker):
@@ -4613,8 +4613,10 @@ def take_over_subscription(payload, cwd, marker):
         return
     left.unlink(missing_ok=True)
     root = Path(row['root'])
-    goes_on = payload.get('source') in ('fork', 'clear') or payload.get('source') == 'resume' and payload['session_id'] == row['sid']
-    if goes_on and 0 <= time.time() - row['at'] < SUCCESSOR_S and (cwd == root or root in cwd.parents):
+    # The same chat takes up its own watch however long it was away: a restart of the machine took 13 minutes (31 Dec 2026).
+    goes_on = (payload.get('source') in ('fork', 'clear') and 0 <= time.time() - row['at'] < SUCCESSOR_S
+               or payload.get('source') == 'resume' and payload['session_id'] == row['sid'])
+    if goes_on and (cwd == root or root in cwd.parents):
         marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         atomic_file.write_text(marker, str(root), mode=0o600)
 

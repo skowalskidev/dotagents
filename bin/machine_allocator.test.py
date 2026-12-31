@@ -4439,6 +4439,12 @@ class FleetEventHooks(unittest.TestCase):
                     with mock.patch.object(alloc.time, 'time', return_value=now):
                         step('stranger', 'SessionStart', terminal=terminal, source='fork')
                     self.assertFalse(subscribed('stranger'))
+            with self.subTest('its own chat, back after a restart of the machine'):  # 31 Dec 2026: 13 minutes, and no watch until somebody saw it
+                self.enable()
+                step(self.sid, 'SessionEnd')
+                with mock.patch.object(alloc.time, 'time', return_value=time.time() + alloc.SUCCESSOR_S + 1):
+                    step(self.sid, 'SessionStart', source='resume')
+                self.assertTrue(subscribed(self.sid))
 
     def test_installed_shell_hooks_execute_allocator_directly_and_defer_the_real_cli_route(self):
         import shutil
