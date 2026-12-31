@@ -27,11 +27,15 @@ def ours(machine):
     return next((m for m in machine_allocator.read_registry().get("machines", []) if machine in (m.get("name"), m.get("herdr"), m.get("ssh"))), {})
 
 
-def command(sources, target, route=None, limit=None, options=()):
-    """The one rsync command of this config. ROUTE is machine_allocator.ssh_argv of the side that is not here, None for two places here. LIMIT is that
-    machine's own `copy_kb_s`, kB a second. 31 Dec 2026: from the farthest machine 50 MB at full speed (1,450 kB/s) let small hc commands beside it wait
-    up to 5 s, at 800 kB/s 1.7 s; a nearer server gave 4,700 kB/s and its commands stayed under a second."""
-    far = ["-z", *([f"--bwlimit={limit}"] if limit else []), "-e", shlex.join(route[:-1])] if route else []
+def command(sources, target, machine=None, options=(), route=None):
+    """The one rsync command of this config. MACHINE is the side that is not here, None for two places here. It is reached over its registered
+    line, ROUTE when the caller has asked for that already. The limit is that machine's own `copy_kb_s`, kB a second. 31 Dec 2026: from the
+    farthest machine 50 MB at full speed (1,450 kB/s) let small hc commands beside it wait up to 5 s, at 800 kB/s 1.7 s; a nearer server
+    gave 4,700 kB/s and its commands stayed under a second."""
+    far = []
+    if machine:
+        limit = ours(machine).get("copy_kb_s")
+        far = ["-z", *([f"--bwlimit={limit}"] if limit else []), "-e", shlex.join((route or machine_allocator.ssh_argv(machine))[:-1])]
     return ["rsync", "-a", "--partial", f"--timeout={STALLED_S}", *far, *options, "--", *sources, target]
 
 
@@ -52,15 +56,14 @@ def main(argv):
         return 2
     machine = machines.pop()
     try:
-        row = ours(machine)
-        if not row:  # a typo never sends a file to a stranger
+        if not ours(machine):  # a typo never sends a file to a stranger
             raise ValueError(f"no machine of ours is called {machine}")
         route = machine_allocator.ssh_argv(machine, timeout=10)
     except (OSError, ValueError) as why:  # RuledOut is a ValueError
         print(f"machine-copy: nothing copied: {why}", file=sys.stderr)
         return 75
     there = lambda m, path: f"{route[-1]}:{path}" if m else os.path.expanduser(path)  # noqa: E731
-    return subprocess.run(command([there(*s) for s in sources], there(*target), route, row.get("copy_kb_s"))).returncode
+    return subprocess.run(command([there(*s) for s in sources], there(*target), machine, route=route)).returncode
 
 
 if __name__ == "__main__":

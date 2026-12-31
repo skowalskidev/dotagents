@@ -4679,7 +4679,7 @@ def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
     check('node -p process.execPath' in user and 'ln -sf "$node_bin/$b"' in user
           and 'npm_bin="$(npm prefix -g)/bin"' in user and 'for b in bun bunx' in user,
           'Native runtime links must retain the installed repo pin and expose existing Bun/bunx on the boot PATH')
-    for part in ("bin/machine_onboard.test.py", "bin/machine_prove.test.py", "bin/run_there.test.py"):
+    for part in ("bin/machine_onboard.test.py", "bin/machine_prove.test.py", "bin/run_there.test.py", "bin/machine_copy.test.py"):
         result = run([sys.executable, str(ROOT / part)])
         check(result.returncode == 0, f"{part} failed:\n" + result.stderr[-3000:])
     check("mac-worker-userspace.sh" in user and "shasum -a 256 -c" in read("dotfiles/mac-worker-userspace.sh"),
