@@ -384,13 +384,42 @@ def own_logins(profile, machine, on="", only=()):
                               input=json.dumps({"profile": profile, "section": new, "ca": ca, "words": words}))
         if done.returncode:
             raise Stop(f"{on} did not take its logins: {(done.stderr or done.stdout).strip()[-300:]}. Its old ones still work")
+        said = done.stdout.strip() or "did not try it: its config is older than this command"
     else:
         write_files(profile, new, words, only=True)
-    print(f"config-db: {machine} has its own logins for {profile}")
+        said = first_use(profile, words)
+    if not said.startswith(WORKS):
+        raise Stop(f"{machine} has its logins for {profile}, but {said}. The same line can run again")
+    print(f"config-db: {machine} {said}")
+
+
+WORKS = "reads and writes "
+
+
+def first_use(profile, users):
+    """Whether this machine works with its new logins: each one connects, and one message to itself goes out and comes back as its agents' do."""
+    def ask(what, **values):
+        code, got = db.run("do", what, values, profile=profile)
+        if code or got.get("queued"):
+            raise Stop(got.get("refused") or got.get("away"))
+        return got
+    try:
+        for user in users:
+            db.query(profile, user, "select json_agg(config.my_level());")
+        start = time.monotonic()
+        sent = ask("message_send", to=db.login_for(profile).partition(".")[0], body="first use of this machine's login")["id"]
+        back = [row["attempt"] for row in ask("message_take", limit="100", lease="1 second")["rows"] if row["id"] == sent]
+        took = time.monotonic() - start
+        if not back:
+            raise Stop("what it wrote did not come back")
+        ask("message_read", id=sent, attempt=str(back[0]))  # nothing stays open
+    except (Stop, db.Away, db.Refused, db.Wrong) as why:
+        return f"can't use the database: {why}"
+    return f"{WORKS}the {profile} database ({took:.1f} s)"
 
 
 def take_logins(text):
-    """The other end of own_logins."""
+    """The other end of own_logins: it says there whether they work."""
     got = json.loads(text)
     profile, section = got["profile"], got["section"]
     if profile not in boundaries.profiles():
@@ -398,8 +427,7 @@ def take_logins(text):
     if got.get("ca"):
         section["sslrootcert"] = account.certificate(profile, got["ca"])
     write_files(profile, section, got["words"], only=True)
-    for user in got["words"]:
-        db.query(profile, user, "select json_agg(config.my_level());")
+    print(first_use(profile, got["words"]))
 
 
 def retire_shared(profile):

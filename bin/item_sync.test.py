@@ -517,6 +517,27 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             for part in (st.part_private, st.part_logins, st.part_same, st.part_rights, st.part_public, st.part_waiting, st.part_clock, st.part_traffic):
                 part("personal", *([False] if part is st.part_waiting else []))
 
+    def test_the_command_ends_with_what_the_other_machine_really_did(self):
+        """31 Dec 2026: the human pastes one line, so its last line says that the machine reads and writes, or what is wrong."""
+        import machine_allocator
+        far = self.homes["two"]
+        (far / ".agents").symlink_to(HERE.parent)
+        there = ["env", f"HOME={far}", f"CONFIG_DB_HOME={far / 'db'}", f"CONFIG_DB_STATE={far / 'state'}", f"AGENT_IDENTITY_FILE={far / 'identity.json'}"]
+        line = ("own-logins", "personal", "macmini", "--on", "far", "--only", "worker")
+        with self.on("one"), mock.patch.object(machine_allocator, "ssh_argv", return_value=[*there, "bash", "-c"]) as way:
+            for _ in range(2):  # the same line can run again
+                code, said = base.call(*line)
+                self.assertRegex(said, r"^config-db: macmini reads and writes the personal database \(\d+\.\d s\)\n$")
+                self.assertEqual(code, 0)
+            self.assertEqual({p.name: p.stat().st_mode & 0o777 for p in (far / "db").glob("pg*")}, {"pg_service.conf": 0o600, "pgpass": 0o600})
+            self.assertEqual(self.owner("select count(*), count(read_at), min(from_agent), min(to_agent) from config.message", "-At").stdout.strip(), "2|2|worker_macmini|worker_macmini")
+            for shell, words in ((["bash", "-c", 'cat >/dev/null; echo "no way in" >&2; exit 1; '], "far did not take its logins: no way in. Its old ones still work"),
+                                 (["bash", "-c", "cat >/dev/null; : "], "but did not try it: its config is older"),
+                                 ([*there, "PATH=/usr/bin:/bin", "bash", "-c", f"cat >/dev/null; echo \"can't use the database: no answer in 5 s\"; : "], "but can't use the database: no answer in 5 s. The same line can run again")):
+                way.return_value = shell
+                code, said = base.call(*line)
+                self.assertEqual((code, words in said, "reads and writes" in said), (1, True, False), said)
+
     def test_proofs_messages_and_readings_reach_their_tables_and_a_foreign_one_does_not(self):
         import config_feed as feed
         db = items.db
