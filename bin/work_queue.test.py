@@ -1124,11 +1124,11 @@ class ClaimedLaunch(unittest.TestCase):
         self.assertTrue(any(f.startswith('run pinned suite waits, retried within 5 min: Branch held:') for f in found), found)
         picked, _, why = wq.select([dict(refused, at=0), nxt], MACHINES, loads, ts + wq.BRANCH_RETRY_S + 1)
         self.assertEqual(picked['label'], 'run pinned suite', why)
-        # A transient refusal is never held.
+        # Every refusal steps aside, a claim nobody finds a worker for does not: its start is due again at once.
         wq.write([self.row])
         with patch('worker_launch.launch', return_value=(2, {'error': 'checkout unavailable'})):
             wq.cmd_launch(self.args)
-        self.assertNotIn('brief_refused', wq.alloc.read_parked()[0])
+        self.assertEqual(wq.alloc.read_parked()[0]['brief_refused']['reason'], 'checkout unavailable')
 
     def test_uncertain_start_requires_reconciliation_and_never_launches_twice(self):
         def unknown(args, *, placement, before_start):
@@ -1339,7 +1339,7 @@ class ProactiveReconciliation(unittest.TestCase):
             self.assertEqual(wq.reconcile_event(args), {'duplicate': True})
             launch.assert_called_once()
 
-    def start_by_itself(self, event, clock=False, obligation_rows=(), terms=(), labels=None, prs=(), authors={}):
+    def start_by_itself(self, event, clock=False, obligation_rows=(), terms=(), labels=None, prs=(), authors={}, run=wq.reconcile_event):
         """One real reconcile event against this queue with a fake native start: (result, addresses started)."""
         import argparse
         from contextlib import ExitStack
@@ -1365,7 +1365,7 @@ class ProactiveReconciliation(unittest.TestCase):
             stack.enter_context(patch.object(wq, 'terminal_labels', side_effect=lambda *a, **kw: labels))
             stack.enter_context(patch('worker_launch.launch', side_effect=start))
             stack.enter_context(patch.dict(os.environ, AGENT_FLEET_CLOCK_EVENT='1' if clock else '0'))
-            result = wq.reconcile_event(argparse.Namespace(root=self.row['cwd'], session='s', event_id=event,
+            result = run(argparse.Namespace(root=self.row['cwd'], session='s', event_id=event,
                                                            drain_capacity=True, json=True))
         return result, started
 
@@ -1476,6 +1476,67 @@ class ProactiveReconciliation(unittest.TestCase):
         for hours, want in ((2, wq.YOUNG_PULL), (25, None)):
             wq.hold_waiting(rows, self.row['cwd'], [dict(number=4100, createdAt=ago(hours=hours))], {})
             self.assertEqual([r.get('discovery_hold') for r in rows], [want, None], 'an order that names it is somebody else\'s word')
+
+    def test_a_row_that_waits_for_a_person_or_is_given_back_never_ends_the_pass(self):
+        """31 Dec 2026: 112 passes in 3.2 hours took the same first row, gave it back and ended; 20 of the 38 rows said to be next were ready."""
+        import contextlib
+        from datetime import datetime, timedelta, timezone
+        ago = lambda hours: (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        first, free = (dict(number=n, title=title, isDraft=True, headRefOid=str(n)[0] * 40, state='OPEN', createdAt=ago(hours))
+                       for n, title, hours in ((4100, 'New table', 2), (4200, 'Free work', 72)))
+        gates = Path(os.environ['AGENT_ORCHESTRATOR_LOG']).with_name('landing-gates.jsonl')
+        def drain(args):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                wq.cmd_reconcile(args)
+            return json.loads(out.getvalue())
+        def start(event, *prs, ordered=(), refuse=()):
+            wq.write([dict(row(f"#{p['number']} {p['title']}", at=i), cwd=self.row['cwd'], project_root=self.row['cwd'], boundary='work', platform='any', agent='codex',
+                           source_id=f"{wq.project_key(self.row['cwd'])}/pr/{p['number']}", refilled=True) for i, p in enumerate(prs)])
+            with patch.object(wq, 'branch_in_use', side_effect=lambda near, branch, *a: refuse and refuse.pop()), \
+                    patch.object(wq.alloc, 'merge_order_prs', return_value=set(ordered)):
+                result, _ = self.start_by_itself(event, clock=True, prs=[dict(p, headRefName='b') for p in prs], labels={}, run=drain)
+            return [request.name.split('-')[0] for request in self.asked_for], result, {r['label'][:5]: r.get('discovery_hold') or (r.get('brief_refused') or {}).get('reason')
+                                                                                          for r in wq.alloc.read_parked()}
+        self.addCleanup(lambda: gates.unlink(missing_ok=True))
+        gates.unlink(missing_ok=True)
+        for event, prs, more, why in (
+                ('young', (first, free), {}, wq.YOUNG_PULL),
+                ('given back', (dict(first, createdAt=ago(72)), free), dict(refuse=[wq.LIVE_BRANCH + ': box']), wq.LIVE_BRANCH + ': box')):
+            started, result, held = start(event, *prs, **more)
+            self.assertEqual((len(started), held['#4100']), (1, why), (event, result))
+            self.assertEqual(result['launched_count'], 1, (event, result))
+            self.assertIsNone(held['#4200'], event)
+        gates.write_text(json.dumps(dict(repo='o/r', pr=4100, head='4' * 40, source='gate', result='PASS')) + '\n')
+        ready = dict(first, createdAt=ago(72))
+        started, result, held = start('ready', ready, free)
+        self.assertEqual((len(started), held), (1, {'#4100': wq.MERGE_WORD, '#4200': None}), result)
+        reminder = wq.queue_reminder([dict(row('#4100 New table'), discovery_hold=wq.MERGE_WORD), row('#4200 Free work')])
+        self.assertIn('#4200', reminder)
+        self.assertNotIn('#4100', reminder)
+        self.assertIn(wq.MERGE_WORD + ': #4100', wq.waits_line([dict(row('#4100 New table'), discovery_hold=wq.MERGE_WORD)]))
+        self.assertEqual(len(start('pushed again', dict(ready, headRefOid='5' * 40))[0]), 1, 'a new commit makes it work again')
+        self.assertEqual(len(start('his word', ready, ordered={'4100'})[0]), 1, 'his order makes it work again')
+        asked = [dict(row('repair the table of #4100'), cwd=self.row['cwd'], source_id='p/ob/h1')]
+        with patch('monitoring_only.origin_slug', return_value='o/r'):
+            wq.hold_waiting(asked, self.row['cwd'], [ready], {})
+        self.assertIsNone(asked[0].get('discovery_hold'), 'what somebody asked for never waits for the merge word')
+
+    def test_an_hour_without_a_start_says_why(self):
+        def log(*rows):
+            Path(os.environ['AGENT_ORCHESTRATOR_LOG']).write_text(''.join(json.dumps(r, separators=(',', ':')) + '\n' for r in rows))
+        back = [dict(t='queue-requeued', at='2026-12-31T05:%02d:00Z' % m, label='#4100 New table', reason='opened today') for m in range(3)]
+        end = dict(t='queue-reconcile-result', at='2026-12-31T05:10:00Z', held='paused by his order')
+        since = wq.log_epoch(back[0])
+        kept = Path(os.environ['AGENT_ORCHESTRATOR_LOG'])
+        before = kept.read_text() if kept.exists() else ''
+        self.addCleanup(lambda: kept.write_text(before))
+        log(*back, end, dict(end, held='queue busy'))
+        self.assertEqual(wq.no_start(since), '3 x #4100 New table opened today; 1 x paused by his order')
+        self.assertEqual(wq.no_start(since + 60), '2 x #4100 New table opened today; 1 x paused by his order', 'only what was said since then')
+        log(*back, dict(t='queue-started', at='2026-12-31T05:20:00Z', label='x'))
+        self.assertEqual(wq.no_start(since), '')
+        log()
+        self.assertEqual(wq.no_start(since), 'no pass gave a reason')
 
     def test_a_brief_that_starts_after_a_merge_waits_for_it(self):
         from datetime import datetime, timedelta, timezone
@@ -2679,9 +2740,8 @@ class QueueLock(unittest.TestCase):
         held = [dict(row('held %d' % i), discovery_hold=hold) for i, hold in enumerate(wq.LOOK_HOLDS)]
         self.assertEqual(wq.queue_reminder(held), '')
         line = wq.queue_reminder(held + [dict(row('pr unread', at=1), discovery_hold=wq.PR_UNREAD), row('real', at=2)])
-        self.assertLess(line.index('real'), line.index('pr unread'))    # what can run now is named first
         self.assertIn('real', line)
-        self.assertIn('pr unread', line)    # it launches by itself once GitHub answers, so it stays listed
+        self.assertNotIn('pr unread', line)    # next is only what can start now
         self.assertNotIn('held', line)
 
     def test_a_busy_lock_is_said_and_changes_nothing(self):
