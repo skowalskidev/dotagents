@@ -20,7 +20,7 @@ on = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(on)
 
 MAC = {"os": "macos", "me": "agents", "system": "macOS 27.1", "xcode": "27.3", "phone": "yes", "free": "300", "sleep": "0", "power": "1", "auto": "agents",
-       "entry": "yes", "github": "yes", "claude": "yes", "codex": "yes", "first": "yes", "rights": "yes"}
+       "entry": "yes", "github": "yes", "claude": "yes", "codex": "yes", "first": "yes", "rights": "yes", "npm": "yes", "old": ""}
 NOW = ("27.3", "26.6", 3.1)
 KEY = "github_pat_" + "a" * 30
 
@@ -90,6 +90,33 @@ class Check(unittest.TestCase):
         self.assertIn("needs 40", self.left(free="35", phone=None)["free disk"][1], "the simulator's system is still to come")
         self.assertEqual(self.left(free="53", xcode="", phone=None)["free disk"], ("OWNER", "53 GB, Xcode and its simulator need 60"))
         self.assertEqual([who for who, what, _ in on.judge({**MAC, "free": "5", "xcode": "", "phone": ""}) if what == "free disk"], ["done"], "no iPhone work, no such line")
+
+    def test_a_program_outside_the_folder_that_updates_reach_is_named(self):
+        """The shared Mac of 31 Dec 2026: Codex and Claude came from an earlier npm folder, and the nightly pass would never have brought a new one."""
+        for system, script in (("macos", "mac-worker-userspace.sh"), ("linux", "remote-box-userspace.sh")):
+            who, detail = self.left(os=system, old="claude codex ")["programs stay up to date"]
+            self.assertEqual((who, detail.startswith("claude, codex: "), script in detail), ("AGENTS", True, True), detail)
+        self.assertEqual(self.left(npm=None)["programs stay up to date"][0], "AGENTS", "before the setup script ran")
+        with tempfile.TemporaryDirectory() as home:
+            bins, new, first = Path(home) / ".local/bin", Path(home) / "node/lib/node_modules", Path(home) / ".local/lib/node_modules"
+            for folder in (bins, new / "@openai/codex", new / "pnpm", first / "claude"):
+                folder.mkdir(parents=True)
+            for file in (new / "@openai/codex/codex.js", new / "pnpm/pnpm", first / "claude/claude.exe", bins / "deno"):
+                file.write_text("")
+            for name, file in (("codex", new / "@openai/codex/codex.js"), ("pnpm", new / "pnpm/pnpm"), ("claude", first / "claude/claude.exe")):
+                (bins / name).symlink_to(file)
+            npm = Path(home) / ".local/launchers/npm"  # first on the path of BOTH, before this machine's own
+            npm.parent.mkdir()
+            npm.write_text(f"#!/bin/sh\necho {new}\n")
+            npm.chmod(0o755)
+            old = lambda: dict(line.split("=", 1) for line in subprocess.run(["bash", "-s"], input=on.BOTH, capture_output=True, text=True, timeout=60, env={
+                "HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}).stdout.splitlines() if "=" in line)["old"].split()
+            self.assertEqual(old(), ["claude"])
+            (bins / "claude").unlink()
+            self.assertEqual(old(), [], "a program that npm did not bring is not npm's to update")
+            (new / "@openai/codex/codex.js").unlink()
+            (new / "@openai/codex").rmdir()
+            self.assertEqual(old(), ["codex"], "the nightly pass finds no Codex to update")
 
     def test_an_encrypted_disk_is_never_switched_off_for_us(self):
         who, detail = self.left(locked="yes", auto=None)["comes back after a restart"]

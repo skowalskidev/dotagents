@@ -60,6 +60,10 @@ BOTH = PATHS + r"""p() { printf '%s=%s\n' "$1" "$2"; }; p me "$(id -un)"
 claude auth status 2>/dev/null | grep -q '"authMethod": *"claude.ai"' && p claude yes
 grep -q '"hasCompletedOnboarding": *true' "$HOME/.claude.json" 2>/dev/null && p first yes
 sudo -n true 2>/dev/null && p rights yes; grep -q '"offLimits": *"[^"]' "$HOME/.agents/identity.local.json" 2>/dev/null && p limits yes
+# npm's own folder is the only one the nightly pass (bin/machine_needs.py) and Claude Code's updater write to; npm itself comes with Node.
+root=$(npm root -g 2>/dev/null); root=$(readlink -f "$root" 2>/dev/null); [ -n "$root" ] && p npm yes; [ ! -d "$root/@openai/codex" ] && old=" codex" || old=""
+for f in "$HOME"/.local/bin/*; do r=$(readlink -f "$f" 2>/dev/null); case "$r" in "$root"/*|*/node_modules/npm/*) ;; */node_modules/*) old="$old ${f##*/}" ;; esac; done
+p old "$(printf '%s\n' $old | sort -u | tr '\n' ' ')"
 codex login status 2>&1 | grep -q ChatGPT && p codex yes; gh auth status -h github.com >/dev/null 2>&1 && p github yes
 if [ "$(uname -s)" = Darwin ]; then p os macos; @macos@ else p os linux; @linux@ fi
 """.replace("@macos@", READ["macos"]).replace("@linux@", READ["linux"])
@@ -181,6 +185,9 @@ def judge(facts, xcode=False, now=None):
         add("OWNER", "comes back after a restart", LOCKED.format(user=me) if mac else f"paste: sudo loginctl enable-linger {me}")
     add("done" if facts.get("entry") else "AGENTS", "Herdr starts by itself", {"yes": "", "waits": f"at the next login of {me}, who is not logged in now"}.get(
         facts.get("entry"), "bash ~/.agents/dotfiles/herdr-startup.sh there"))
+    script, old = f"bash ~/.agents/dotfiles/{'mac-worker' if mac else 'remote-box'}-userspace.sh there", facts.get("old", "").split()
+    add("done" if facts.get("npm") and not old else "AGENTS", "programs stay up to date", "" if facts.get("npm") and not old else
+        f"{', '.join(old)}: not in the folder that updates reach. {script}, then remove an old copy once no program runs from it" if facts.get("npm") else f"no npm there yet: {script}")
     out = [name for name in ("github", "claude", "codex") if not facts.get(name)]
     add("AGENTS" if out else "done", "signed in", f"{', '.join(out)}: prepare the tab with `machine_onboard.py signin`, then the human signs in" if out else "GitHub, Claude, Codex")
     if facts.get("claude"):
