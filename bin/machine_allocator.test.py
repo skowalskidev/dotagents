@@ -3502,6 +3502,10 @@ class PriorityPlacement(unittest.TestCase):
         moves = alloc.priority_moves([MAC, LINUX], self.loads(self.BOX_LOADED), highs)
         self.assertEqual(moves, [])
 
+    def test_a_priority_job_on_a_full_machine_is_not_moved_and_breaks_no_placement(self):
+        job = {'name': 'box', 'label': 'a long run', 'hold': 1.0, 'job': True, 'task': {'priority': 'high'}}  # as cmd_priority_job writes it
+        self.assertEqual(alloc.priority_moves([MAC, LINUX], self.loads(self.BOX_OVERLOADED), [job]), [])
+
     def test_a_low_task_needing_a_mac_only_login_stays_on_the_mac_whatever_its_priority(self):
         mac = dict(MAC, audit=dict(MAC['audit'], inventory={'connectors': [], 'logins': ['gh'], 'browser_profiles': None}))
         low = alloc.place([mac, LINUX], self.loads(self.BOX_LOADED), dict(task(), priority='low', needs=['login:gh']),

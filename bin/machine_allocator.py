@@ -2242,8 +2242,8 @@ def priority_moves(machines, loads, held):
     moves = []
     for r in held:
         level, here = (r.get('task') or {}).get('priority'), by_name.get(r['name'])
-        if level not in ('live', 'high', 'low') or not here or not here.get('audit') or not loads.get(r['name']):
-            continue
+        if r.get('job') or level not in ('live', 'high', 'low') or not here or not here.get('audit') or not loads.get(r['name']):
+            continue  # a priority job (cmd_priority_job) belongs to its machine and names no boundary: place() died on it
         if urgent(level):
             if not busy_reason(here, loads[r['name']]):
                 continue
