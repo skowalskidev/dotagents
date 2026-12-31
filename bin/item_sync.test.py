@@ -490,6 +490,33 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
                 self.assertEqual(db.login_for("personal"), "lead_mac")
             self.assertEqual(base.call(*base.SETUP)[0], 0, "a second set-up keeps the machine's own logins")
 
+    def test_a_machine_with_the_worker_login_alone_writes_as_worker_and_keeps_nothing_for_another(self):
+        """31 Dec 2026: a Mac that somebody else administers. A row kept for a login it does not have would hold up every later one."""
+        import config_feed as feed
+        import merge_record
+        import overview_live
+        db, st = items.db, base.st
+        with self.on("one") as home, contextlib.redirect_stdout(io.StringIO()) as said, mock.patch.object(db, "profile_here", return_value="personal"):
+            self.assertEqual(base.call("own-logins", "personal", "macmini", "--only", "worker")[0], 0)
+            self.assertEqual(list(st.everyone("personal")[1]), ["worker_macmini"])
+            self.assertEqual(self.owner("select login from config.agent where login like '%macmini'", "-At").stdout.split(), ["worker_macmini"])
+            for name in ("hook", "cleanup", "lead", "orchestrator"):
+                self.assertFalse(db.holds("personal", name), name)
+                with self.assertRaisesRegex(db.Away, "has no login"):
+                    db.login_for("personal", name)
+            self.assertFalse(feed.later("add", "kpi_reading", {}, "x", home, "orchestrator"))
+            self.assertTrue(overview_live.run({"transcript_path": str(Path(home) / "chat.jsonl"), "cwd": str(home), "prompt": "x", "at": 1}))
+            with mock.patch("boundaries.profile_of", return_value="personal"):
+                self.assertIsNone(merge_record.database("me/repo"))
+            st.nightly()
+            self.assertEqual([db.kept(db.waiting_room("personal"), place) for place in db.LISTS], [[] for _ in db.LISTS])
+            code, sent = db.run("do", "message_send", {"to": "lead", "body": "built"}, profile="personal")
+            self.assertEqual((code, sent.get("queued")), (0, None), sent)
+            code, task = db.run("do", "task_add", {"title": "a check"}, profile="personal")
+            self.assertEqual((code, task.get("queued")), (0, None), task)
+            for part in (st.part_private, st.part_logins, st.part_same, st.part_rights, st.part_public, st.part_waiting, st.part_clock, st.part_traffic):
+                part("personal", *([False] if part is st.part_waiting else []))
+
     def test_proofs_messages_and_readings_reach_their_tables_and_a_foreign_one_does_not(self):
         import config_feed as feed
         db = items.db
