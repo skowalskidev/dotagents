@@ -902,6 +902,15 @@ def catalog_context(cwd, boundary=None, remote_target=False, identity=None, remo
     return '\n'.join(lines)
 
 
+def start_line(cwd, identity=None, remote=None):
+    """What a starting chat or helper gets of the catalog: one line. The whole list was 19 % of all hint text on 31 Dec 2026."""
+    doc = connector_catalog(cwd, identity=identity, remote=remote)
+    if not doc.get('routes'):
+        return ''
+    return ('Connectors (' + doc['boundary'] + ' boundary): before you reach a service, run `python3 ~/.agents/bin/connector_registry.py '
+            'resolve <capability>` in the project folder and use a listed route (rules/connectors.md); `catalog` lists them all.')
+
+
 def export_catalogs(cwd=None):
     """Only work metadata goes to keyless worker hosts; no personal catalog or credential field."""
     identity = read_identity()

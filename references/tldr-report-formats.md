@@ -907,8 +907,8 @@ Never maintain a second attention list or treat an agent-written handback as hum
 
 **DO use `python3 ~/.agents/bin/obligations.py needs-you --root <checkout> --session <native-id>`
 for the current view; add `--changed` for a changed-only reply ending.** Run `--refresh` only as the
-bounded background enrichment or an explicit source refresh, never in Stop. Native tool results offer
-a local pre-final read when enrichment is pending. Record an existing item's handback with
+bounded background enrichment or an explicit source refresh, never in Stop. A push, a check or a
+handback marks the kept view old, so the next message reads it anew. Record an existing item's handback with
 `obligations.py handback <id> --root <checkout> --session <native-id> --kind feedback|merge|close|decision`
 and its `--ask-id <typed-ask-id>` or `--comment-url <feedback-url>` already present in his native request, `--head <full-sha>` and
 `--link <inspection-url>`. Feedback adds `--changed <what-changed> --inspect <what-to-look-at>`; a decision

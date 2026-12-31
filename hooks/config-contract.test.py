@@ -1494,8 +1494,8 @@ def check_native_slot_serializes_native_work_across_sessions() -> None:
         e.update(CLAUDE_PROJECT_DIR=str(web), FAKE_NATIVE_STATE="held")
         held = subprocess.run(["bash", str(ROOT / "hooks" / "port-registry-sweep.sh")],
                               text=True, capture_output=True, cwd=web, env=e)
-        check("holder=other" in held.stdout,
-              "A held lease was hidden from a session with no native project.")
+        check("heavy builds and simulators" not in held.stdout,
+              "A session with no native project received the build slots.")
         e["FAKE_NATIVE_STATE"] = "hot"
         hot = subprocess.run(["bash", str(ROOT / "hooks" / "port-registry-sweep.sh")],
                              text=True, capture_output=True, cwd=web, env=e)
@@ -2990,9 +2990,9 @@ def check_automatic_config_repair_lifecycle() -> None:
                                     text=True, capture_output=True, timeout=10)
             assert result.returncode == 0, result.stderr
             return result.stdout.strip()
-        def context():
+        def context(source='startup'):
             result = subprocess.run(['bash', str(hook)], env=env, capture_output=True,
-                                    text=True, timeout=10)
+                                    text=True, timeout=10, input=json.dumps({'source': source}))
             check(result.returncode == 0, 'SessionStart repair hook failed: ' + result.stderr)
             output = result.stdout.strip()
             if output.startswith('{'):
@@ -3010,6 +3010,7 @@ def check_automatic_config_repair_lifecycle() -> None:
         clean = context()
         check('own-config repairs are yours to land' in clean, 'Clean sessions do not hear who lands a config repair')
         check('OUT OF SYNC' not in clean, 'Clean config incorrectly reported dirty')
+        check(context('compact') == '', 'A compaction brought the config state again')
         worker = subprocess.run(['bash', str(hook)], env={**env, 'AGENT_DELEGATED_WORKER': '1'},
                                 capture_output=True, text=True, timeout=10)
         check(worker.returncode == 0 and worker.stdout.strip() == '',

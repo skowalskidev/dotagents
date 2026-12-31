@@ -191,6 +191,30 @@ def test_the_prompt_hook_sends_the_line_for_this_turn():
 test_the_prompt_hook_sends_the_line_for_this_turn()
 
 
+def test_an_agents_message_gets_the_line_once_per_context_window():
+    woke = '<hc from="box/t3">ready</hc>'
+    claude = [{"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [rs.AGENT_CONTEXT]}},
+              {"type": "system", "subtype": "compact_boundary"}]
+    codex = [{"type": "response_item", "payload": {"type": "message", "role": "developer",
+                                                   "content": [{"type": "input_text", "text": rs.AGENT_CONTEXT}]}},
+             {"type": "compacted", "payload": {}}]
+    read_it = {"type": "user", "message": {"content": [{"type": "tool_result", "content": rs.AGENT_CONTEXT}]}}
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "chat.jsonl"
+        for host, (held, compaction) in (("claude", claude), ("codex", codex)):
+            for rows, line, why in (([], rs.AGENT_CONTEXT, "a new chat"), ([held], "", "it stands in the window"),
+                                    ([held, compaction], rs.AGENT_CONTEXT, "a compaction took it"),
+                                    ([compaction, held], "", "given again since the compaction"),
+                                    ([read_it], rs.AGENT_CONTEXT, "a file the chat read is no hint of its own")):
+                path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+                check(rs.context_for(woke, payload={"transcript_path": str(path)}) == line, host + ": " + why)
+        path.write_text(json.dumps(claude[0]) + "\n")
+        check(rs.context_for("merge #12", payload={"transcript_path": str(path)}) == rs.CONTEXT, "his message keeps its line every time")
+
+
+test_an_agents_message_gets_the_line_once_per_context_window()
+
+
 def test_words_per_day_by_what_woke_the_turn():
     at = "2026-03-0%dT12:00:00.000Z"
 
