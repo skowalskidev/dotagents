@@ -3943,6 +3943,18 @@ def test_a_merge_with_nothing_in_production_takes_its_reading_as_proof():
 test_a_merge_with_nothing_in_production_takes_its_reading_as_proof()
 
 
+def test_a_note_on_how_to_undo_a_release_is_no_step():
+    """31 Dec 2026: "To roll back, revert this change" stood as a row that somebody owed."""
+    steps=ob.tldr_steps('## Deploy TLDR\n\n1. Merge this PR.\n2. To roll back, revert this change. The browser jobs stay.\n'
+                        '3. If the sweep starts duplicate fixes, revert this commit.\n4. **To undo** it, set the switch to 0.\n'
+                        '5. If the key is missing, add it. Rollback: revert.\n6. Turn the switch on and tell Dana how to revert it.\n')
+    check([x['text'] for x in steps]==['If the key is missing, add it. Rollback: revert.','Turn the switch on and tell Dana how to revert it.'],
+          f'a note on how to undo became a step, or a step was lost: {steps}')
+
+
+test_a_note_on_how_to_undo_a_release_is_no_step()
+
+
 def test_a_deploy_reading_that_fails_says_why_and_becomes_a_row():
     """27 Dec 2026: each read timed out, its error went nowhere, and the same slow merges came first for four days."""
     import guarded_rollback

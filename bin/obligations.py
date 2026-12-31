@@ -1314,6 +1314,8 @@ CALLED_DONE_S = 3*86400     # the daily check looks at merges of the last three 
 AFTER_MERGE_GAP_S = 600     # steps and checks fall due one by one: at most one message in ten minutes
 STEP_ITEM = re.compile(r'(?m)^ {0,2}\d{1,2}[.)][ \t]+')
 STEP_PROOF = re.compile(r'^[\s*+>`\-]*(?:\[[ xX]\][\s*`]*)?(check|smoke|rollback)\b', re.I)
+# A numbered item that only says how to undo the release, however it begins (31 Dec 2026: 3 of 101 step rows were made from one).
+STEP_UNDO = re.compile(r'^[\s*_`]*(?:to (?:roll (?:it |this )?back|undo|revert)\b|if\b[^.]*\b(?:revert|roll (?:it |this )?back)\b)', re.I)
 MISSING_KEY = re.compile(r'(?i)^missing key:\s*([^|]+)\|([^|]+)\|([^|]+)\|(.+)$')  # references/git-pr-deploy.md § Merge before the key is there
 STEP_TICKED = re.compile(r'^[\s*]*(?:\[[xX]\]|✅|~~)')
 STEP_VERB = re.compile(r'(?i)^(?:tell|reply|respond|answer|send|message|dm|email|notify|announce|post|publish|submit|paste|update|set|'
@@ -1335,8 +1337,9 @@ def tldr_steps(body):
     out=[]
     for block in STEP_ITEM.split(re.sub(r'```.*?(?:```|\Z)','',section,flags=re.S))[1:]:
         text,check=[],''
-        if STEP_PROOF.match(block.split('\n',1)[0]):
-            continue  # "Smoke ...", "Rollback ..." as a numbered item of its own
+        first=block.split('\n',1)[0]
+        if STEP_PROOF.match(first) or STEP_UNDO.match(first):
+            continue  # "Smoke ...", "Rollback ...", "To roll back ..." as a numbered item of its own
         for n,line in enumerate(block.splitlines()):
             if n and line and not line[0].isspace():
                 break  # prose after the list

@@ -1671,8 +1671,8 @@ Simon's word", so the feature sat off for an hour until he asked twice).
 `bin/obligations.py` (source `after-merge`), with the after-merge Sub-orchestrator as owner, a due time
 4 h after the merge and one proof that closes it** (24 Dec 2026: five orders were called done at the
 merge with a step left). A further step is a part of his sentence that asks for an act ("merge and tell
-X", "merge, 25%"), or a numbered Deploy TLDR step that is not the merge and not ticked, in a PR he
-ordered merged or wrote. Its Smoke lines and watch stay on the merged PR's `product` row.
+X", "merge, 25%"), or a numbered Deploy TLDR step that is not the merge, not ticked and no note on how to
+undo ("To roll back ...", "If ..., revert ..."), in a PR he ordered merged or wrote. Its Smoke lines and watch stay on the merged PR's `product` row.
 **DO close a step with `obligations.py close <id> --evidence <its proof>`;** "merged" closes none, and a
 message in his name still needs its own yes.
 What falls due goes to that role in one message (`agent_roles.py send sub-orchestrator --area
