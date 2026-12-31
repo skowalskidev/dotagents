@@ -48,8 +48,6 @@ import threading
 import time
 import hashlib
 import shlex
-from http.client import HTTPException
-from zoneinfo import ZoneInfo
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -677,6 +675,7 @@ def with_label(command, sent, label, cwd=''):
 
 def report_flags(text, timezone=None):
     """Audit each clock independently; another timestamp's zone cannot qualify a bare clock."""
+    from zoneinfo import ZoneInfo  # here, as this file is loaded twice for each Bash call
     flags = []
     for clock in CLOCK.finditer(text):
         suffix = ZONE.match(text, clock.end())
@@ -706,6 +705,7 @@ def probe_artifact(asset=None, url=None, expected=()):
     """Explicit operator-selected target only; never follow URLs or commands found in a report."""
     if not (asset or url) or not expected or any(not part for part in expected):
         return None
+    from http.client import HTTPException  # here, as this file is loaded twice for each Bash call
     try:
         if asset:
             with open(asset, 'rb') as stream:
@@ -1159,6 +1159,7 @@ def main(argv: list) -> int:
     sub.add_parser("hook", help="Stop hook: block once per newly stalled worker of this session")
     args = ap.parse_args(argv)
     if args.cmd == 'report':
+        from zoneinfo import ZoneInfo
         try:
             ZoneInfo(args.timezone)
         except (ValueError, KeyError):
