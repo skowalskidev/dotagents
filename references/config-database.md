@@ -274,7 +274,7 @@ The view `config.task_ranked` works out the order each time it is read, so no nu
 |---|---|---|
 | `evidence` | the suite's result on each landed commit | after each landing |
 | `kpi_reading` | the ten KPIs of the last two recorded days; the count of each hourly check | each night; when a count changes |
-| `message` | who told whom what, up to 2,000 characters, for a profile that is on in `items`; one that names another profile's work stays out. No program reads it back | kept with each `hc send`, sent by the hourly check |
+| `message` | who told whom what, up to 2,000 characters, for a profile that is on in `items`; one that names another profile's work stays out. It is a copy: Herdr itself delivers the message, so `read_at` stays empty except for one taken with `message_take`. No program reads it back | kept with each `hc send`, sent by the hourly check |
 | `trial` | one running trial of the config | `bin/config_repair.py` |
 
 `config_feed.py week` sets yesterday's ten beside the seven days before.
