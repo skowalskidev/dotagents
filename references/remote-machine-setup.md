@@ -123,10 +123,10 @@ script for all of it, one `# cap: <id>` section per row; a capability found miss
 in that script, fixed there and re-run whole, never a new sudo step for Simon. (Simon, 2026-12-11:
 "the asus one shoule also be ready and not require me to do this bs and pasting", after six separate
 sudo and login steps over one night.)
-DO run the setup in this order, and prepare all of it before a person is called: the owner once, Simon once, at the end.
+DO run the setup in this order: a person's part comes once, the owner's (step 1) before everything, the human's logins when the rest is ready (step 5).
 1. **The owner's list, before anything else.** `python3 ~/.agents/bin/machine_onboard.py owner --os macos|linux [--xcode] [--own] --key <public key>`
-   prints everything only the machine's owner can do, in one message: user, key and `AllowUsers` in one paste block, sleep and power-cut start,
-   the macOS that today's Xcode needs, Tailscale (or automatic login), FileVault and what it means, what else runs there. It goes out with Simon's word.
+   prints everything only the machine's owner can do, in one message: user, key, `AllowUsers` and administrator rights in one paste block, sleep and power-cut
+   start, the macOS that today's Xcode needs, Tailscale, FileVault or automatic login, what else runs there. It goes out with Simon's word.
 2. `machine_onboard.py check <user@host> [--xcode]` as soon as SSH answers: it names what is left for the owner and for you, and changes nothing.
    Linux: `bin/remote-box-preflight.sh <user@host> [key]` too (§ 1); each `FIX (Simon):` line becomes a prepared step.
 3. `dotfiles/cloud-setup.sh` on the box (§ 5), then `bash ~/.agents/dotfiles/remote-box-userspace.sh <repo dir>` in the background (`hc exec` stops
@@ -141,8 +141,7 @@ DO run the setup in this order, and prepare all of it before a person is called:
    every Claude job stops there. On a server the `additionalDirectories` approval of § 4 belongs to the same sitting.
 6. `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5), clone the repos, then § 7 with every job placed `--setup`.
    Every row passes: `machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`.
-7. **The shared work database** gets a login only on a machine that nobody else administers and whose disk is encrypted. Elsewhere the machine has none:
-   its workers' reports and records go through the home Mac, which collects them every few minutes (`session-reaper.py` `relay_lost`).
+7. **The shared work database:** every work machine talks to it directly, with a login of its own (§ 7 row 7e). The human says yes to it in `dotfiles/set-up-once.py`.
 TEST: `check` on a finished machine shows no OWNER and no AGENTS line, and `signin` on it says `Already done.` four times and asks nothing.
 
 **A Mac for agents.** `machine_onboard.py owner --os macos` is its whole list; what a person gives there comes first and once:
@@ -647,7 +646,8 @@ TEST: § 7 rows 7b and 7c pass.
 
 ## 7 · Verify before calling it ready
 
-Run each as the ordinary user, and hand back one pass table, one row per check. Verify root-owned
+Run each as the ordinary user, and hand back one pass table, one row per check, its number first (`| 7e database | PASS | <evidence> |`). A check that the
+platform or the machine's place does not have says so in its row: `PASS (not on a Mac)`, `PASS (absent on purpose)`. Verify root-owned
 prerequisites by reading their state; do not install packages or restart system services in this stage.
 Initialize the prerequisites of an isolated verification clone before testing them, including
 `core.hooksPath=.githooks` in that standalone clone. Do not rewrite shared Git config from a linked

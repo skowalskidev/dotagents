@@ -2730,9 +2730,19 @@ class SetupBeforeWork(unittest.TestCase):
                  '| 6 Load | PASS on steal, FAIL on memory | OOM |\n')
         self.assertEqual(len(alloc.failing_rows(table)), 3)
 
+    def test_a_check_without_a_row_is_missing_like_a_failed_one(self):
+        page = '## 6 x\n1. **Not here.**\n## 7 · Verify\n1. **CI gate list** (lint)\n4b. **Suite:** ends\n10. **Last one**\n## Notes\n2. **Nor here**\n'
+        self.assertEqual(alloc.missing_rows('| Row | Verdict |\n|---|---|\n| 1 CI | PASS |\n| 10 last | PASS |\n', page), ['4b. Suite'])
+        self.assertEqual(alloc.missing_rows(full_table()), [])
+        self.assertTrue({'1', '4b', '7e', '7f'} <= set(alloc.verify_rows()), 'the page is read')
+
     def test_all_pass_table_has_no_failing_rows(self):
         table = '| Row | Verdict | Evidence |\n|---|---|---|\n| 1 | PASS | a |\n| 2 | PASS | b |\n'
         self.assertEqual(alloc.failing_rows(table), [])
+
+
+def full_table(but=''):
+    return '| Row | Verdict | Evidence |\n|---|---|---|\n' + ''.join('| %s %s | PASS | a |\n' % row for row in alloc.verify_rows().items() if row[0] != but)
 
 
 class LoadAndCapacity(unittest.TestCase):
@@ -3958,7 +3968,7 @@ class Cli(unittest.TestCase):
     def test_ready_transition_wakes_queue_once_after_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
             table = Path(tmp) / 'verify.md'
-            table.write_text('| Row | Verdict | Evidence |\n|---|---|---|\n| 1 | PASS | check |\n')
+            table.write_text(full_table())
             data = {'machines': [dict(LINUX, state='setup')]}
             args = type('Args', (), dict(name='box', state='ready', pass_table=str(table)))()
             with mock.patch.object(alloc, 'read_registry', return_value=data), \
@@ -3987,7 +3997,11 @@ class Cli(unittest.TestCase):
             table.write_text('| Row | Verdict | Evidence |\n|---|---|---|\n| 1 | PASS | a |\n| 4b | FAIL (5) | b |\n')
             self.assertNotEqual(run('set-state', '--name', 'box', '--state', 'ready', '--pass-table', str(table)).returncode, 0)
             self.assertNotEqual(run('set-state', '--name', 'box', '--state', 'ready').returncode, 0)
-            table.write_text('| Row | Verdict | Evidence |\n|---|---|---|\n| 1 | PASS | a |\n| 4b | PASS | b |\n')
+            table.write_text(full_table(but='7e'))
+            lacks = run('set-state', '--name', 'box', '--state', 'ready', '--pass-table', str(table))
+            self.assertNotEqual(lacks.returncode, 0)
+            self.assertRegex(lacks.stderr, r'no row for:\n  7e\. The shared work database\n?$')
+            table.write_text(full_table())
             self.assertEqual(run('set-state', '--name', 'box', '--state', 'ready', '--pass-table', str(table)).returncode, 0)
             self.assertEqual(run('place', '--boundary', 'work', '--dry-run').returncode, 0)
             box = json.loads(registry.read_text())['machines'][0]

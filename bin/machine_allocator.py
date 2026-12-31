@@ -1589,6 +1589,19 @@ def failing_rows(table_text):
     return bad
 
 
+def verify_rows(page=None):
+    """{number: name} of every check that the setup page lists in § 7, the one list of them."""
+    text = page if page is not None else (Path(__file__).resolve().parent.parent / 'references/remote-machine-setup.md').read_text()
+    part = re.search(r'^## 7 .*?(?=^## |\Z)', text, re.M | re.S)
+    return dict(re.findall(r'^(\d+[a-z]?)\. \*\*(.+?)[.:]?\*\*', part.group(0), re.M)) if part else {}
+
+
+def missing_rows(table_text, page=None):
+    """Checks of § 7 that no row of the table names by its number. 31 Dec 2026: a Mac was ready with no row for the database, so nobody missed it."""
+    named = {m.group(1) for m in re.finditer(r'^\s*\|\s*(\d+[a-z]?)\b', table_text, re.M)}
+    return ['%s. %s' % row for row in verify_rows(page).items() if row[0] not in named]
+
+
 def hard_filter(machine, task):
     """Return None when the machine may run the task, else the refusal reason."""
     reason = state_reason(machine, task)
@@ -3670,7 +3683,7 @@ def cmd_set_role(args):
 
 def cmd_set_state(args):
     """Mark a machine setup or ready. ready needs the verify pass table (references/remote-machine-setup.md § Verify)
-    with at least one row and none failing, so a box half set up never takes regular work."""
+    with a row for every check there and none failing, so a box half set up never takes regular work."""
     data = read_registry()
     machine = find(data, args.name)
     if not machine:
@@ -3680,10 +3693,10 @@ def cmd_set_state(args):
             raise SystemExit('set-state ready needs --pass-table FILE: the verify pass table with every row PASS')
         text = Path(args.pass_table).read_text()
         rows = [l for l in text.splitlines() if l.strip().startswith('|')]
-        bad = failing_rows(text)
-        if len(rows) < 3 or bad:
-            raise SystemExit('%s stays in setup; %s' % (args.name, ('failing rows:\n  ' + '\n  '.join(bad)) if bad
-                                                         else 'no pass table rows in %s' % args.pass_table))
+        bad, lacks = failing_rows(text), missing_rows(text)
+        if len(rows) < 3 or bad or lacks:
+            said = [name + ':\n  ' + '\n  '.join(found) for name, found in (('failing rows', bad), ('no row for', lacks)) if found]
+            raise SystemExit('%s stays in setup; %s' % (args.name, '\n'.join(said) or 'no pass table rows in %s' % args.pass_table))
         if not machine.get('audit'):
             raise SystemExit('%s stays in setup: no capability audit; run machine_allocator.py audit --name %s'
                              % (args.name, args.name))

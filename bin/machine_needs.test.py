@@ -115,7 +115,7 @@ class Script(unittest.TestCase):
         """31 Dec 2026: the shared Mac mini was left out of the nightly pass, so its programs only got older."""
         with machine() as (t, run):
             (t / ".agents/dotfiles/herdr-startup.sh").write_text('mkdir -p "$HOME/Library/LaunchAgents"; touch "$HOME/Library/LaunchAgents/dev.dotagents.herdr-core.plist"\n')
-            self.assertEqual({k: v[0] for k, v in run(False, "docker", "bwrap", "psql", "codex", system="Darwin").items()},
+            self.assertEqual({k: v[0] for k, v in run(False, "bwrap", "codex", system="Darwin").items()},
                              {"programs": "ok", "browsers": "lacks", "version": "lacks", "start": "lacks"})
             self.assertEqual({k: v[0] for k, v in run(True, "nothing-of-this-name", system="Darwin").items()},
                              {"programs": "lacks", "browsers": "installed", "version": "installed", "start": "installed"})
