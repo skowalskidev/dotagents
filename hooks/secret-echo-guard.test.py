@@ -44,6 +44,7 @@ MUST_FIRE = [
     ("stripe config under eval", "eval 'stripe config --list'", "stripe config --list"),
     ("stripe config in a subshell", "(stripe config --list)", "stripe config --list"),
     ("stripe config via xargs", "echo x | xargs stripe config --list", "stripe config --list"),
+    ("the line after a one-word here-string", "cat <<< word\nstripe config --list", "stripe config --list"),
     ("stripe config echoed through $()", 'echo "$(stripe config --list)"', "stripe config --list"),
     ("stripe listen --print-secret", "stripe listen --print-secret", "--print-secret"),
     # stripe listen prints "Your webhook signing secret is whsec_..." on start (the fix for two
