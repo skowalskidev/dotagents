@@ -34,6 +34,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
 import config_db as db  # noqa: E402
+from data_broker import without_sign_in_codes  # noqa: E402
 import overview  # noqa: E402
 
 REASON = 100  # the line under a name, on a phone
@@ -54,7 +55,8 @@ def read(cwd):
 
     def ranked(profile):  # the two empty fields: this version can run minutes before its SQL file does
         places, *rows = db.if_changed(profile, db.login_for(profile), READ)
-        return [{"before": None, "over": [], **r, "facts_n": n, "profile": profile} for r, n in zip(rows, places)]
+        shown = lambda r: {k: without_sign_in_codes(r[k]) for k in ("title", "said_words") if r.get(k)}  # noqa: E731
+        return [{"before": None, "over": [], **r, **shown(r), "facts_n": n, "profile": profile} for r, n in zip(rows, places)]
     with concurrent.futures.ThreadPoolExecutor(len(profiles)) as many:
         lists = list(many.map(ranked, profiles))
     rows = joined(lists)

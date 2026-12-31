@@ -5181,6 +5181,21 @@ quiet_lists_contract()
 dated_rows_and_holds_contract()
 program_rows_contract()
 no_lead_contract()
+def sign_in_code_contract():
+    """A one-time sign-in code is no ask and shows nowhere (31 Dec 2026: one stood as an open row that every chat read)."""
+    long, mask = "Ab3_" * 12 + "#" + "Cd4-" * 11, ob.SIGN_IN
+    for message in (long, "123456", "code: 4421-90"):
+        check(ob.split_asks(message) == [], "a code alone is no ask")
+        check(ob.dictated(f"<pasted_content id=\"1\">{message}</pasted_content id=\"1\">") == "", "a pasted code is no ask")
+        ledger = f"## 2026-12-31T00:00:00Z · ask · session s\n\n```\n{message}\n```\n"
+        check(ob.ledger_asks(ledger, follow_up=True) == [], "the ledger's asks hold no code")
+    check(ob.split_asks("- fix the menu\n- ship 1234567 rows") == ["fix the menu", "ship 1234567 rows"], "a number in a sentence stays")
+    check(ob.split_asks(f"sign me in with {long} now") == [f"sign me in with {mask} now"], "a code inside an ask is masked")
+    row = ob.state_of([{"t": "open", "id": "work-ask-0", "ts": 1, "source": "request", "item": long, "part": 0}])[0]["work-ask-0"]
+    check(row["item"] == mask, "a row written before the rule shows no code")
+
+
+sign_in_code_contract()
 findings_contract()
 carried_by_contract()
 

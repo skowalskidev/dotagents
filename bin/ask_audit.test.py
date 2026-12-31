@@ -98,6 +98,13 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
         self.assertEqual((seen_first, calls), ([[text]], ["mechanic"]), "one call of the smallest tier, after the row")
         self.assertEqual(self.open_rows(), ["add the calendar export button and", "is the page live?"])
 
+    def test_a_sign_in_code_makes_no_row_and_shows_in_none(self):
+        code, silent = "Ab3_" * 12 + "#" + "Cd4-" * 11, mock.Mock(side_effect=AssertionError("a code is never sent to a model"))
+        for message in (code, "123456", "code: 4421-90"):
+            self.assertEqual((self.type(message, silent), self.open_rows()), ("", []))
+        self.type(f"please sign in with {code} and open the page", lambda *_: (None, {}))
+        self.assertEqual(self.open_rows(), [f"please sign in with {aa.obligations.SIGN_IN} and open the page"])
+
     def test_a_listing_that_fails_leaves_the_whole_message(self):
         text = "please add the calendar export button"
         for answer in (None, {"asks": [ask("words he never wrote")]}, {"asks": []}):

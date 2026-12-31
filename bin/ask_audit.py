@@ -81,6 +81,7 @@ import quota_resume  # noqa: E402
 import record_sync  # noqa: E402
 import typed_messages  # noqa: E402
 from config_events import scrub  # noqa: E402
+from data_broker import only_sign_in_code, without_sign_in_codes  # noqa: E402
 
 PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or Path.home() / ".claude" / "projects")
 CODEX = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
@@ -241,7 +242,8 @@ def his_words(row):
             or typed_messages.TEST_HOME_RE.search(raw) or obligations.PEER_OPENER.search(opens) or typed_messages.AGENT_NAME_RE.match(opens)
             or typed_messages.WORKER_REPORT_RE.match(opens) or agent_sends.noted(raw, epoch(row.get("timestamp")))):
         return ""
-    return PASTE_TAG.sub("", raw).strip()
+    text = PASTE_TAG.sub("", raw).strip()
+    return "" if only_sign_in_code(text) else without_sign_in_codes(text)  # a code is no ask, and is not shown with one
 
 
 def sent_by_an_agent(row):
