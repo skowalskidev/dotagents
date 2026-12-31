@@ -40,9 +40,9 @@ touched. It removes ONLY:
   4. per-session config state via `session_learning.py prune-state` (age AND covered), and the repo's
      ledgers, plans, generated .context caches and machine scratch via bin/state_retention.py compact;
   5. Docker leftovers per `docker_sweep` (the one owner of that policy); a finished stack's volumes go with its folder;
-  6. a simulator the session created (absent from its SessionStart snapshot, present at SessionEnd),
-     deleted once shut down and its session is learned from, unless it is the shared `agent` device,
-     is named "<purpose> for <person>", or local-capacity claims or leases it.
+  6. a simulator that appeared while a session ran (absent from its SessionStart snapshot, present at SessionEnd), once that session is
+     learned from and nobody used the device for IDLE_HOURS (`sim_keep_reason`), unless it is the shared `agent` device, one of the set
+     Xcode makes itself, named "<purpose> for <person>", running, or claimed or leased in local-capacity;
   7. a finished worker terminal of this machine with no open work, task or lease (`worker_verdict`): `hc kill`, which keeps it in
      `hc ls --all`. One with an OPEN item is parked instead (bin/session_park.py), one whose own stack sits quiet is asked about first
      (`stack_hold_reason`), and under pressure the idle line drops (`pressure_idle_hours`);
@@ -1541,7 +1541,7 @@ def age_s(path: Path) -> float:
         return float("inf")
 
 
-# ---------------------------------------------------------------- simulators a session created
+# ---------------------------------------------------------------- simulators that appeared while a session ran
 SIM_DEVICES = Path(os.environ.get("AGENT_SIM_DEVICES_DIR") or
                    HOME / "Library" / "Developer" / "CoreSimulator" / "Devices")
 CAPACITY_STATE = Path(os.environ.get("AGENT_LOCAL_CAPACITY_STATE") or HOME / ".agents" / "state" / "local-capacity")
@@ -1550,25 +1550,36 @@ HUMAN_NAMED = re.compile(r"\bfor\b", re.I)  # "<purpose> for <person>" (referenc
 
 
 def sims() -> dict:
-    """{UDID: (name, state)} read from each device.plist, so no simulator service is started to read it."""
+    """{UDID: (name, state, last use, one of Xcode's own set)} read from each device.plist, so no simulator service is started to read it.
+    Last use is the later of Apple's lastUsedAt (UTC, written at a boot) and the file's own time (a creation, a shutdown); None is not known."""
     import plistlib
+    plain = lambda text: re.sub(r"[^a-z0-9]", "", str(text).lower())  # noqa: E731
     out = {}
     try:
         for plist in SIM_DEVICES.glob("*/device.plist"):
             try:
-                d = plistlib.loads(plist.read_bytes())
+                d, used = plistlib.loads(plist.read_bytes()), plist.stat().st_mtime
             except Exception:
                 continue
-            if d.get("UDID") and not d.get("isDeleted"):
-                out[d["UDID"]] = (str(d.get("name", "")), d.get("state"))
+            booted = d.get("lastUsedAt")
+            if isinstance(booted, datetime.datetime):
+                used = max(used, booted.replace(tzinfo=datetime.timezone.utc).timestamp())
+            elif booted is not None:
+                used = None
+            if d.get("UDID") and not d.get("isDeleted"):  # Xcode names its own after their type: "iPad (A16)", …SimDeviceType.iPad-A16
+                out[d["UDID"]] = (str(d.get("name", "")), d.get("state"), used, plain(str(d.get("deviceType")).rsplit(".", 1)[-1]).startswith(plain(d.get("name"))))
     except OSError:
         pass
     return out
 
 
-def sim_keep_reason(udid: str, name: str, state) -> str:
+def sim_keep_reason(udid: str, name: str, state, used, xcodes: bool) -> str:
+    """Why a device stays, or "". That it appeared while a session ran proves no owner (another chat's phone went that way three seconds
+    after its walk, 31 Dec 2026), so only a device nobody used for IDLE_HOURS goes."""
     if name.startswith("agent"):
         return "the shared warmed agent device"
+    if xcodes:
+        return "the shared set Xcode made"
     if HUMAN_NAMED.search(name):
         return "named for a person"
     if state != SHUTDOWN:
@@ -1579,25 +1590,26 @@ def sim_keep_reason(udid: str, name: str, state) -> str:
                 return "claimed or leased in local-capacity"
     except OSError:
         return "local-capacity state unreadable"
-    return ""
+    if used is None:
+        return f"{UNREAD} when it was last used"
+    return f"used in the last {IDLE_HOURS:g} h" if time.time() - used < IDLE_HOURS * 3600 else ""
 
 
 def sim_lifecycle(event: str, sid: str, dry: bool = False) -> dict:
-    """SessionStart snapshots the devices; SessionEnd records the ones created since as that session's.
-    Every run deletes recorded devices once their session is learned from and each passes sim_keep_reason."""
+    """SessionStart snapshots the devices; SessionEnd records the ones that appeared since, so what stood here before is never touched.
+    Every run deletes recorded devices once their session is learned from and each passes sim_keep_reason, read again right before it goes."""
     d = STATE / "sims"
     out = {"deleted": [], "retained": {}}
     if not SIM_DEVICES.is_dir():
         return out
     d.mkdir(parents=True, exist_ok=True)
-    now_sims = sims()
     if sid and learning.SID_RE.match(sid):
         start = d / f"{sid}.start.json"
         if event == "SessionStart" and not start.exists():
-            start.write_text(json.dumps(sorted(now_sims)))
+            start.write_text(json.dumps(sorted(sims())))
         elif event == "SessionEnd" and start.exists():
             before = set(json.loads(start.read_text() or "[]"))
-            made = sorted(set(now_sims) - before)
+            made = sorted(set(sims()) - before)
             if made:
                 (d / f"{sid}.created.json").write_text(json.dumps(made))
             start.unlink()
@@ -1605,10 +1617,10 @@ def sim_lifecycle(event: str, sid: str, dry: bool = False) -> dict:
         owner = rec.name.split(".", 1)[0]
         left = []
         for udid in json.loads(rec.read_text() or "[]"):
-            if udid not in now_sims:
+            device = sims().get(udid)
+            if not device:
                 continue
-            name, state = now_sims[udid]
-            why = sim_keep_reason(udid, name, state)
+            name, why = device[0], sim_keep_reason(udid, *device)
             if not why and not learning.classify(owner):
                 why = "unlearned: its session awaits end-of-session learning"
             if why:

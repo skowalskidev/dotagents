@@ -848,7 +848,7 @@ what can't be read keeps it. A folder that must always stay stands in `cleanupKe
 another owner is never touched. Coming back to a pull request means making its worktree again. Its `.env.local`/`Local.xcconfig` is
 archived mode 600 under `state/local-archive/` first. It also removes the ended session's own worktree at hand-back with no idle wait, code
 copies beside worker reports whose commit's work is finished (`src-<commit>`; the report stays), merged `worktree-agent-*` refs, branch-only
-refs at a MERGED or CLOSED PR head, PR evidence media whose PR merged or closed, or that the open PR's body already carries, a lock whose recorded owner pid is gone, empty `session-env` dirs, per-session config state, simulators a session created (`references/ios-simulator.md`
+refs at a MERGED or CLOSED PR head, PR evidence media whose PR merged or closed, or that the open PR's body already carries, a lock whose recorded owner pid is gone, empty `session-env` dirs, per-session config state, simulators a session left unused for 6 hours (`references/ios-simulator.md`
 § One warmed agent device) and idle rebuildable Docker data. Its `docker_sweep` docstring is the one
 Docker cleanup policy: unused anonymous volumes, build cache unused 7 days, images no sweep saw in
 use for 7 days (never the newest tag per Supabase stack repository), and in every sweep the stack volumes whose folder is gone; never

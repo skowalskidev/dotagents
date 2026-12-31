@@ -3,6 +3,7 @@
 
 Run: python3 bin/session-reaper.test.py   (touches nothing outside its temp directory; docker is a shim)
 """
+import datetime
 import json
 import hashlib
 import os
@@ -1066,9 +1067,13 @@ exit 0
     devs = tmp / "Devices"
     devs.mkdir()
 
-    def device(udid, name, state=1):
+    def device(udid, name, state=1, booted_h=7, written_h=7, **more):
+        """As CoreSimulator writes it: lastUsedAt at each boot, the file itself also at a creation and a shutdown."""
         (devs / udid).mkdir()
-        (devs / udid / "device.plist").write_bytes(plistlib.dumps({"UDID": udid, "name": name, "state": state}))
+        file, now = devs / udid / "device.plist", time.time()
+        booted = datetime.datetime.fromtimestamp(now - booted_h * 3600, datetime.timezone.utc).replace(tzinfo=None)
+        file.write_bytes(plistlib.dumps({"UDID": udid, "name": name, "state": state, "lastUsedAt": booted, **more}))
+        os.utime(file, (now - written_h * 3600,) * 2)
 
     device("PRE-EXISTING", "Proj Local 3")
     SIMSID = "77777777-2222-4333-8444-555555555555"
@@ -1079,6 +1084,10 @@ exit 0
     device("MADE-AGENT", "agent")
     device("MADE-BOOTED", "Proj Local 8", state=3)
     device("MADE-CLAIMED", "Proj Local 9")
+    device("OTHERS-BOOTED", "their-walk", booted_h=5 / 60)  # another chat made it while this session ran, and uses it
+    device("OTHERS-SHUT", "their-walk-2", written_h=5 / 60)
+    device("NO-DATE", "Proj Local 10", lastUsedAt="yesterday")
+    device("XCODES-OWN", "iPad Pro 11-inch (M5)", deviceType="com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M5-12GB")
     (tmp / "capacity").mkdir()
     (tmp / "capacity" / "claims.json").write_text(json.dumps({"MADE-CLAIMED": {"owner": "x"}}))
     (home / ".claude" / "projects" / "-sim-session").mkdir(parents=True)
@@ -1091,7 +1100,9 @@ exit 0
     sh(sys.executable, str(LEARN), "record", SIMSID, "--verdict", "done", "--source", "test", env=ENV)
     sh(sys.executable, str(REAPER), "run", "--event", "SessionStart", "--sid", "other-session-2", env=run_env)
     calls = docker_log.read_text()
-    check("once learned, the shut-down sim it created is deleted", not (devs / "MADE-1").exists(), calls)
+    check("once learned, the shut-down sim it created is deleted after 6 unused hours", not (devs / "MADE-1").exists(), calls)
+    check("a sim that was booted or shut down minutes ago stays, whoever made it", all((devs / u).exists() for u in ("OTHERS-BOOTED", "OTHERS-SHUT")), calls)
+    check("a sim whose last use can't be read stays, and so does Xcode's own set", all((devs / u).exists() for u in ("NO-DATE", "XCODES-OWN")), calls)
     check("the sim that existed before the session is untouched", (devs / "PRE-EXISTING").exists())
     check("agent, person-named, booted and claimed sims are kept", all((devs / u).exists() for u in
           ("MADE-HUMAN", "MADE-AGENT", "MADE-BOOTED", "MADE-CLAIMED")), calls)
