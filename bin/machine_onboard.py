@@ -292,7 +292,10 @@ def test_payments(argv, machine, file, email):
           "A sandbox is a test account: no real money moves, and its keys open nothing of the live one.")
     open_page("https://dashboard.stripe.com/", email)
     subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "set_secret.py"), "--on", machine, file, *PAY])
-    return "" if pays(argv, file) else LEFT_OUT
+    if not pays(argv, file):
+        return LEFT_OUT
+    print("Nothing else to do: the project's first local start fills the empty sandbox with its test prices.")
+    return ""
 
 
 def signin(machine, profile, repo=None, payments=None):

@@ -138,7 +138,7 @@ DO run the setup in this order: a person's part comes once, the owner's (step 1)
    and bring it to the front when he says he is ready. Each page opens by itself in the browser profile of that side, one-time codes are in
    his clipboard, and each sign-in is read back from the machine. `--repo` makes a GitHub key for that one repository, for a machine that is not
    his own. `--test-payments '~/<checkout>/.env'` adds one optional step: test keys of a Stripe sandbox named after the machine, typed hidden into that machine
-   (`bin/set_secret.py --on`). Never a copy of another machine's keys, never `stripe login` there, whose [session can reach live mode](https://docs.stripe.com/cli/login).
+   (`bin/set_secret.py --on`). The project's own local start makes its test prices in the empty sandbox; one that has no such script gets it first. Never a copy of another machine's keys, never `stripe login` there, whose [session can reach live mode](https://docs.stripe.com/cli/login).
    The last sign-in is Claude's first start: its style and security pages are his Enter, no documented setting finishes them, and until then
    every Claude job stops there. On a server the `additionalDirectories` approval of § 4 belongs to the same sitting.
 6. `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5), clone the repos, then § 7 with every job placed `--setup`.
