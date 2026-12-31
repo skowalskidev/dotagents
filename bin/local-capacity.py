@@ -73,6 +73,7 @@ STACK_HELD_QUIET_MIN = 120  # a stack a live session holds with no change for th
 STACK_KEEP_MAX_HOURS = 24  # longest keep-until marker a stack owner may set
 STACK_TEST_KEEP_HOURS = 4  # keep-until marker `stack-start` sets: one evening of testing
 # A Mac's engine without an administrator, sized to stand beside a simulator on 16 GB. It leaves ~/.ssh/config alone and sees the two places where checkouts stand.
+DOCKER_VM_QUIET_MIN = 10
 DOCKER_VM = ["colima", "start", "--cpus", "4", "--memory", "4", "--disk", "40", "--ssh-config=false",
              "--mount", "%s:w" % Path.home(), "--mount", "/private/tmp:w"]
 STACK_START_GRACE_MIN = 15  # a stack lease counts this long before its containers appear
@@ -1829,21 +1830,34 @@ def docker_json_lines(args):
     return result.stdout
 
 
-def docker_vm(up, leases=None):
+def docker_vm(up, leases=None, quiet=False):
     """The virtual machine of a Mac without Docker Desktop (Colima, dotfiles/mac-worker-userspace.sh): it starts for a stack and stops
-    after the last one, so nothing of it runs by itself. Elsewhere there is no `colima`, and this does nothing."""
+    after the last one, so nothing of it runs by itself. Elsewhere there is no `colima`, and this does nothing.
+    quiet: a sweep, for a machine that another job's container outlived the last stack in. It leaves one that started or had any container
+    event in the last 10 min: its first images still load, or a test suite starts its containers one after the other."""
     if os.environ.get("LOCAL_CAPACITY_OFFLINE") or not shutil.which("colima"):
         return
-    try:
-        runs = bool(docker_json_lines(["info", "--format", "{{.ServerVersion}}"]))
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        runs = False
-    if up and not runs:
-        done = subprocess.run(DOCKER_VM, capture_output=True, text=True, timeout=600, check=False)
-        if done.returncode:
+    def runs():
+        try:
+            return bool(docker_json_lines(["info", "--format", "{{.ServerVersion}}"]))
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return False
+    if up:
+        with open(shutil.which("colima"), "rb") as one:  # its program file is the lock: of two starts at once the second finds it running
+            fcntl.flock(one, fcntl.LOCK_EX)
+            done = None if runs() else subprocess.run(DOCKER_VM, capture_output=True, text=True, timeout=600, check=False)
+        if done and done.returncode:
             raise GateError("the Docker virtual machine did not start: %s" % (done.stderr.strip().splitlines() or ["no words"])[-1])
-    elif not up and runs and not stop_refusal() and not docker_json_lines(["ps", "-q"]).strip() and not stacks_in_use(leases or {}, {}):
-        subprocess.run(["colima", "stop"], capture_output=True, timeout=120, check=False)
+    elif runs() and not stop_refusal():
+        since, now = "%dm" % DOCKER_VM_QUIET_MIN, time.time()
+        events = ["events", "--since", since, "--until", str(int(now)), "--filter", "type=container", "--format", "{{.Actor.ID}}"]
+        try:
+            used = docker_json_lines(["ps", "-q"]).strip() or stacks_in_use(leases or {}, {}) or quiet and (
+                now - (Path.home() / ".colima/default/docker.sock").stat().st_mtime < DOCKER_VM_QUIET_MIN * 60 or docker_json_lines(events).strip())
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return
+        if not used:
+            subprocess.run(["colima", "stop"], capture_output=True, timeout=120, check=False)
 
 
 def canonical_workspace(workspace):
@@ -2285,8 +2299,8 @@ def stack_sweep(apply, exclude=None, leases=None, at_cap=False, leased_only=Fals
         else:
             lines.append("idle stack %s (%s): no live session, quiet %d min; stop it: local-capacity.py stack-sweep --apply"
                          % (project, workspace, quiet))
-    if apply and idle:
-        docker_vm(False, leases)
+    if apply:
+        docker_vm(False, leases, quiet=True)
     return lines
 
 
@@ -3983,6 +3997,7 @@ def main(argv=None):
     stop_parser = sub.add_parser("stack-stop", help="stop a leased stack and drop its lease, only for its lease owner")
     stop_parser.add_argument("--workspace", required=True)
     stop_parser.add_argument("--owner", required=True, help="the session id the lease names")
+    sub.add_parser("docker-up", help="a Mac without Docker Desktop: start its virtual machine; its `docker` calls this by itself")
     sweep_parser = sub.add_parser("stack-sweep", help="list idle stacks; --apply stops them, keeping data volumes")
     sweep_parser.add_argument("--apply", action="store_true")
     sweep_parser.add_argument("--leased-only", action="store_true",
@@ -4139,6 +4154,8 @@ def main(argv=None):
             print("stack lease released")
         elif args.action == "stack-stop":
             print(stack_stop_owned(root, args.workspace, args.owner))
+        elif args.action == "docker-up":
+            docker_vm(True)
         elif args.action == "stack-sweep":
             for line in stack_sweep(args.apply, leases=read_stack_leases(root),
                                     leased_only=args.leased_only) or ["no idle stacks"]:

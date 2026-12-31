@@ -636,9 +636,9 @@ TEST: § 7 row 7d passes.
   by name on every port ([Docker, bridge networks](https://docs.docker.com/engine/network/drivers/bridge/)).
   TEST: a request to the stub from inside a stack container answers before the walk starts.
   Source: 2026-12-17, a model stub on the host was out of reach.
-- **A Mac given to agents runs containers without an administrator:** `mac-worker-userspace.sh` puts Colima, Lima and Docker's client into the home
-  folder, and `local-capacity.py stack-acquire` or `stack-start` starts their virtual machine (4 GiB), the last `stack-release` stops it: nothing
-  runs by itself. It sees the home folder and `/private/tmp` only, so a checkout stands in one of them. TEST: after `machine_prove.py` no `limactl` runs.
+- **A Mac given to agents runs containers without an administrator:** `mac-worker-userspace.sh` puts Colima, Lima and a `docker` command into the home
+  folder. A command that needs the engine starts its virtual machine (4 GiB), the last `stack-release` or 10 minutes without a container stop it
+  (`docker_vm` in `bin/local-capacity.py`). It sees the home folder and `/private/tmp` only. TEST: `docker info` answers; 15 minutes later no `limactl` runs.
 - **DO restart the box's systemd user manager after a group change, in the same sudo pass:** a new
   ssh login gets `docker` and `kvm` at once, but Herdr terminals and `hc exec` run under the lingering
   user manager, which keeps the groups it started with (`hc machine update` restarts hc inside it and
