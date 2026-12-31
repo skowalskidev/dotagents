@@ -128,7 +128,6 @@ def pull(host: str, days: float = 7, remote_agents: str = "~/.agents", remote_cl
         raise SystemExit(f"{REFUSAL}: pull runs there ({why})")
     dest_root = dest_root or AGENT_HOME / "state" / "remote-evidence" / host
     transport = tuple(machine_allocator.ssh_argv(host)) if host != 'local' else None
-    limit = machine_copy.ours(host).get("copy_kb_s") if transport else None
     copied = {}
     for root, rels, sub in ((remote_agents, AGENT_EVIDENCE, "agents"), (remote_claude, (), "claude"),
                             (remote_codex, None, "codex")):
@@ -140,7 +139,7 @@ def pull(host: str, days: float = 7, remote_agents: str = "~/.agents", remote_cl
         dest = dest_root / sub
         dest.mkdir(parents=True, exist_ok=True)
         src = (os.path.expanduser(root) if transport is None else f"{transport[-1]}:{root}") + "/"
-        listing = subprocess.run(machine_copy.command([src], str(dest) + "/", transport, limit, ["--files-from=-"]),
+        listing = subprocess.run(machine_copy.command([src], str(dest) + "/", host if transport else None, ["--files-from=-"], transport),
                                  input="\n".join(files) + "\n", capture_output=True, text=True, timeout=600)
         if listing.returncode:
             raise SystemExit(f"rsync from {host} failed: {listing.stderr.strip()[:200]}")
