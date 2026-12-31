@@ -49,6 +49,10 @@ import connector_fallback  # noqa: E402
 LAUNCHER = {'openai': 'codex-launch.py', 'anthropic': 'claude-launch.py'}
 AGENT_KIND = {'openai': 'codex', 'anthropic': 'claude'}  # hc ls `agent` begins with this
 LOG = 'agent-worker-provider.jsonl'
+# A worker's chat, and its helpers', compacts before the default near 400k: each step sends the whole chat again.
+# The flag wins over every settings file (https://code.claude.com/docs/en/model-config). Leads keep the default.
+WORKER_COMPACT = ['--autocompact', '250k']
+LEAD_ROLES = ('orchestrator', 'lead', 'reviewer')
 
 MACOS_JOB = re.compile(r'\b(?:simulator|simctl|xcode|xcodebuild)\b|\bios[ -]build\b|'
                        r'\bhome[ -]machine config landing\b|\bagent-config-sync\b', re.I)
@@ -1621,6 +1625,7 @@ def launch_worker(args, run, sleep, placement, before_start):
                 'AGENT_WORKER_BRIEF_SHA256=' + hashlib.sha256(' '.join(args.brief.lower().split()).encode()).hexdigest(),
                 *(['AGENT_TASK_PRIORITY=' + level] if (level := worker_level(args)) else []),
                 *environment, launcher, *agent_setup.launch_flags(provider, args.role),
+                *(WORKER_COMPACT if provider == 'anthropic' and args.role not in LEAD_ROLES else []),
                 args.brief]
         with machine_allocator.start_order_guard(pick['name']) as allowed, update_admission(ssh_on, launcher) as admitted:
             if not allowed:
