@@ -246,7 +246,7 @@ class Reads(unittest.TestCase):
         """31 Dec 2026: a row the lead had named with --title still showed "ob work-ask-..." on his phone."""
         long = "Fix the setup, so that the next machine is done in one go; then nobody has to do anything by hand again."
         lists = [[row("ob w-1", title=long, member="", blocks=["ob w-2"]), row("ob w-2", title="Add a dark theme.", member="Dark pages at night.", after=["ob w-1", "ob w-9"], parent="ob w-1", place=2, placed_by="ok"), row("#12", blocks=["ob w-1"])]]
-        with mock.patch.object(pr.overview, "profiles_for", return_value=["own"]), mock.patch.object(pr.db, "login_for"), mock.patch.object(pr.db, "if_changed", return_value=lists[0]), mock.patch.object(pr, "call", return_value=[]), \
+        with mock.patch.object(pr.overview, "profiles_for", return_value=["own"]), mock.patch.object(pr.db, "login_for"), mock.patch.object(pr.db, "if_changed", return_value=[[1, 2, 3], *lists[0]]), mock.patch.object(pr, "call", return_value=[]), \
              mock.patch.object(pr.db, "profile_here", return_value="own"), mock.patch("record_sync.private", return_value=False):
             rows = pr.read(".")
             said = [pr.reply(rows, NOW), pr.page(rows, NOW), pr.set_facts(".", "ob w-1", {"title": "x"}), pr.set_facts(".", "ob w-1", {"status": "done"}), pr.order(".", "ok")]

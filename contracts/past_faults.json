@@ -22,6 +22,7 @@
     {"fault": "His words from the chats of one login were read by the other one", "seen": "2026-12-30", "test": "bin/ask_audit.test.py#test_no_word_of_one_login_goes_through_the_other"},
     {"fault": "Each sent line, item and kept write opened connections of its own to the database, over half of what the month's traffic went to", "seen": "2026-12-30", "test": "bin/record_sync.test.py#test_what_goes_and_what_comes_back_share_one_connection"},
     {"fault": "Each night's comparison read every line of the record again, 13 MB", "seen": "2026-12-30", "test": "bin/record_sync.test.py#test_a_whole_reading_comes_once_and_the_database_vouches_for_the_copy"},
-    {"fault": "The hourly check asked the database for each standing fault in a connection of its own", "seen": "2026-12-30", "test": "bin/config_repair.test.py#test_a_hundred_standing_faults_are_one_question"}
+    {"fault": "The hourly check asked the database for each standing fault in a connection of its own", "seen": "2026-12-30", "test": "bin/config_repair.test.py#test_a_hundred_standing_faults_are_one_question"},
+    {"fault": "Each write to the one list sent all of it again to every program that asked, 118 kB each time", "seen": "2026-12-31", "test": "bin/config_db.test.py#test_a_list_put_together_from_the_copy_is_the_one_read_whole"}
   ]
 }
