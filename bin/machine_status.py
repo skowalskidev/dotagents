@@ -574,6 +574,16 @@ def state_dir():
     return Path(os.environ.get("AGENT_MACHINE_HEALTH_STATE") or Path.home() / ".agents/state/machine-health")
 
 
+def why_silent(name, why, run=subprocess.run):
+    """What is seen when Herdr gets no answer from a machine: whether ssh does. A file on Herdr's one connection can do that, a slow way there too."""
+    import machine_allocator
+    try:
+        answers = run(machine_allocator.ssh_argv(name) + ["true"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10).returncode == 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        answers = False
+    return "it answers ssh, Herdr's line to it doesn't: wait, start nothing twice" if answers else why
+
+
 def fleet(previous=None):
     previous = previous or {}
     rc, text = run(["hc", "machine", "ls", "--json"])
@@ -598,10 +608,11 @@ def fleet(previous=None):
             else:
                 cmd = ["hc", "exec", "--on", name, "--timeout", "90", "-i", "python3", "-", "--probe", "--since", str(since)]
                 p = machine_allocator.run_hc(cmd, input=source, capture_output=True, text=True, timeout=95)
-                row = json.loads(p.stdout) if p.returncode == 0 else {"unknown": "remote probe failed"}
+                row = json.loads(p.stdout) if p.returncode == 0 else {"unknown": why_silent(name, "remote probe failed")}
             return name, dict(row, machine=name)
         except (OSError, ValueError, subprocess.TimeoutExpired, KeyError) as exc:
-            return name, {"machine": name, "unknown": "probe failed: " + type(exc).__name__}
+            why = "probe failed: " + type(exc).__name__
+            return name, {"machine": name, "unknown": why_silent(name, why) if machine and isinstance(exc, subprocess.TimeoutExpired) else why}
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         rows = dict(pool.map(probe, tasks))
     for m in machines:
