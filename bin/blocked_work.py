@@ -8,8 +8,10 @@ nobody could say how each one ended. A dead letter queue keeps such work visible
   blocked_work.py report [--days 1]    refused, done later, still open, done by another tool, oldest open: numbers and chat ids only
   blocked_work.py show <transcript>    the calls of one chat and its helpers that were refused and did not run later, from its first one
 
-A refused call is done when the same call ran later. The same file written by another tool after a refusal is `another way`: that needs
-a second look, as a refusal may not be got round. The next prompt may name each still-missing refused step once. Stop is silent for every role. An error here never holds a turn. Test: bin/blocked_work.test.py.
+These two are for the nightly reader: a refused call is done when the same call ran later, and the same file written by another tool is
+`another way`, which needs a second look, as a refusal may not be got round. A row for a person comes only from a chat that stopped at its
+refusal (`went_on`). The next prompt may name each still-missing refused step once. Stop is silent for every role. An error here never holds
+a turn. Test: bin/blocked_work.test.py.
 """
 import argparse
 import hashlib
@@ -96,97 +98,25 @@ def roots():
     return {Path(os.environ.get("CLAUDE_PROJECTS_DIR") or Path.home() / ".claude/projects"), *Path.home().glob(".claude*/projects")}
 
 
-SAVE_BYTES = 64 * 1024 * 1024  # a look that is ended goes on from its last save
-
-
 def mark(source, position):
     """A short hash of the bytes just before this place in an open file. Another one later: the file was rewritten, so nothing kept of it counts."""
     start = max(0, position - 1024)
     return hashlib.sha1(os.pread(source.fileno(), position - start, start)).hexdigest()[:12]
 
 
-def still_open(since, path, budget_s):
-    """({transcript: the answer ids of its refused calls that did not run later}, how many transcripts wait for the next look). `since` is
-    {path under a projects folder: where the first refusal asked about stands}; None for a transcript that cannot be read, which settles
-    nothing. A chat only grows and three days of them are gigabytes, so `path` keeps how far each was read and what was open there: a
-    look reads the new bytes alone. Until 30 Dec 2026 each hourly look read them all and ran out of its time."""
-    stop, known, out, fresh = time.monotonic() + budget_s, {}, {}, 0
-    try:
-        known = json.loads(path.read_text())
-    except (OSError, ValueError):
-        pass
-    known = {name: known[name] for name in since if name in known}
-
-    def save(size=SAVE_BYTES, name="", old=None, source=None):
-        """True while less than SAVE_BYTES came in since the last save."""
-        if size < SAVE_BYTES:
-            return True
-        known.update({name: dict(old, mark=mark(source, old["read"]))} if name else {})
-        import atomic_file
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_file.write_text(path, json.dumps(known), mode=0o600)
-        return False
-
-    # Those with a start first: their few new bytes are read before the budget goes to a chat nobody read yet.
-    for name, first in sorted(since.items(), key=lambda item: item[0] not in known):
-        for root in roots():
-            try:
-                with open(root / name, "rb") as source:
-                    stat, start = os.fstat(source.fileno()), max(0, first - TAIL)
-                    old = known.get(name)
-                    if not old or old["inode"] != stat.st_ino or old["read"] > stat.st_size or old["start"] > start or old.get("mark") != mark(source, old["read"]):
-                        source.seek(start)
-                        if start:
-                            source.readline()
-                        old = dict(inode=stat.st_ino, start=start, read=source.tell(), waiting={}, left={}, other=[])
-                    source.seek(old["read"])
-                    done = read_on(source, old, stop, lambda size: save(size, name, old, source))
-                    old["mark"] = mark(source, old["read"])
-            except OSError:
-                continue
-            fresh += 1
-            known[name] = old
-            if done:
-                # as calls() from `start` on: the first refusal of a call stands for its later ones
-                some = [next((c for c in refused if c[1] >= start), None) for refused in old["left"].values()]
-                some += [c for refused, tool in old["other"] for c in [next((c for c in refused if c[1] >= start), None)] if c and c[2] != tool]
-                out[name] = {c[0] for c in some if c}
-            break
-        else:
-            out[name] = None
-    if fresh:
-        save()
-    return out, len(since) - len(out)
-
-
-def read_on(source, old, stop, saved):
-    """Read this chat from where `old` stands into `old`; False when the time ended first. A last line still being written waits."""
-    size = 0
-    for line in source:
-        if not line.endswith(b"\n"):
-            break
-        at = old["read"]
-        old["read"] += len(line)
-        size += len(line)
-        if b'"tool_' in line:
-            try:
-                row = json.loads(line.decode("utf-8", "replace"))
-            except ValueError:
-                row = {}
-            for call in answered(row, old["waiting"]):
-                key = call["target"]
-                if call["refused"]:
-                    old["left"].setdefault(key, []).append([call["answer"], at, call["tool"]])
-                elif call["ok"] and key in old["left"]:
-                    old["other"].append([old["left"].pop(key), call["tool"]])
-            for ident, call in old["waiting"].items():
-                if "command" in call:  # no command of a chat goes into the file that keeps this
-                    old["waiting"][ident] = dict(tool=call["tool"], target=hashlib.sha1(call["target"].encode("utf-8", "replace")).hexdigest())
-        if not saved(size):
-            size = 0
-        if time.monotonic() > stop:
-            return False
-    return True
+def went_on(name, offset):
+    """Whether the chat said or did anything after the refusal at this byte. Who is refused reads why, then takes another way or tells whoever
+    asked, and never sends the same call again. So only a chat that stopped right there left work nobody knows of. Until 31 Dec 2026 a row stood
+    until the very same call ran: 37 waited for a person, and none of the 110 or so calls behind 31 of them, read one by one, was lost work."""
+    for root in roots():
+        try:
+            with open(root / name, "rb") as source:
+                source.seek(offset)
+                rows = (json.loads(line) for line in source if b'"assistant"' in line and line.endswith(b"\n"))
+                return any(b.get("type") in ("text", "tool_use") for row in rows if row.get("type") == "assistant" for b in row["message"]["content"])
+        except (OSError, ValueError, LookupError, TypeError, AttributeError):
+            continue
+    return False
 
 
 def describe(call):

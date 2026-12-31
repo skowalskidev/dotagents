@@ -216,7 +216,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("repairs-stay-inside-their-limits",
      "bin/config_repair.py keeps one row per fault, stops after two tries and at its share of the week, never lands, and takes a trial back that did not help; each past fault names a test that exists (bin/config_repair.test.py)."),
     ("refused-work-stays-visible-until-it-ends",
-     "bin/blocked_work.py names a refused call that never ran, tells one done by another tool apart, asks a silent worker once and accepts four ends (bin/blocked_work.test.py)."),
+     "bin/blocked_work.py names a refused call that never ran, tells one done by another tool apart and finds the chat that stopped at its refusal (bin/blocked_work.test.py)."),
     ("every-script-reads-under-the-macs-own-python",
      "Every script in bin/, hooks/ and contracts/ parses as Python 3.9, the version of /usr/bin/python3 on macOS that runs the hooks."),
     ("a-fresh-clone-sets-itself-up-and-stays-clean",
