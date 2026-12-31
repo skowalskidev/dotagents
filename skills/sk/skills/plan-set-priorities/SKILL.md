@@ -53,7 +53,7 @@ It stands on the list seconds after he typed it, oldest first among those withou
    `obligations.py block <id> "<its step>" --owner <worker>`. It belongs to running work: `--parent <name>`, tell that worker, then close its row
    (`obligations.py close <id> --evidence ... --shows ...`), which takes it off the list.
 3. After 15 minutes without one of these you get a line with the ready command, again after a day or when a hand moved it up. A line without a command is yours to judge: it isn't
-   plain work (a payment, a message, access, a deletion, a merge, production), it is an idea or someone else's words, nobody read it, or his "this first" fits no row or two.
+   plain work (a payment, a message, access, a deletion, a merge, production), it is an idea, a question that may hold work or someone else's words, nobody read it, or his "this first" fits no row or two.
 
 Ask him only when a new row pushes out one he agreed to.
 

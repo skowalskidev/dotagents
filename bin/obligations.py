@@ -7142,7 +7142,7 @@ def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
     """The parts of a message take the place of its one row, in one step, or stand beside it (`stays`). `pr` stands only on a bare merge
     order: anywhere else the merge of the pull request he names is not what he asked for. No parts: the message is unread, unless the
     model answered that it asks for nothing (`read`)."""
-    from ask_audit import BATCH_CHARS
+    from ask_audit import BATCH_CHARS, MOVES_ALONE
     from config_events import scrub
     with store_lock(root, blocking=False, attempts=40):  # nobody waits for it
         whole, stays = store_state(root)[0].get(ident) or {}, stays or not parts
@@ -7160,11 +7160,12 @@ def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
             merge = p['type'] == 'do' and p['prs'] and MERGES.match(said.strip()) and not further_steps(said)  # has a list of its own (bin/decision_ledger.py)
             bare, does, brings = merge and len(p['prs']) == 1, p['type'] == 'do' and not (merge or p.get('tells') or p.get('unlisted')), p.get('does') or []
             task = does and brings == ['work']  # on the one list, and only then
-            moves = p.get('first') and set(brings) <= {'unclear', 'work'}  # "this first": bin/priorities.py moves what it means, or tells its lead
+            moves = p.get('first') and set(brings) <= {'unclear', 'work'} and (not p['prs'] or MOVES_ALONE.fullmatch(said))  # "this first": bin/priorities.py moves what it means, or tells its lead
+            hears = not moves if does else 'work' in brings and p['type'] in ('do', 'question') and not merge  # what the reading took for a question can still be work
             append_locked(root, dict(kept, t='open', ts=whole['ts'], id=f'{ident}-{n}', part=n, item=scrub(said, limit=len(said)), kind_of=p['type'],
                                      tells=p['type'] == 'question' or bool(p.get('tells')), pr=str(p['prs'][0]) if bare else '',
                                      **({'unlisted': True} if p.get('unlisted') else {}), **({'first': True} if p.get('first') else {}), **({'names': p['prs'][:5]} if task or p.get('first') else {}),
-                                     **({'task': scrub(p.get('ask') or said, limit=200)} if task else {'unsure': True} if does and not moves else {})))
+                                     **({'task': scrub(p.get('ask') or said, limit=200)} if task else {'unsure': True} if hears else {})))
         why = {'read': True} if read else {'unread': 'longer than the model reads at once' if len(whole['item']) > BATCH_CHARS else NO_ANSWER}
         append_locked(root, dict(t='parts', id=ident, parts=len(parts), ts=_now(now), **({'stays': True} if stays else {}), **({} if parts else why),
                                  **({'again': again} if again else {})))

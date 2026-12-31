@@ -65,7 +65,7 @@ class WhatHeTypes(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root, self.at, self.list, self.top, self.told = Path(folder.name).resolve() / "shop", time.time() - 2000, [], None, []
         self.root.mkdir()
-        for rule in (mock.patch.dict(os.environ, CONFIG_DB_STATE=folder.name + "/db", AGENT_MACHINE_REGISTRY=folder.name + "/machines.json"), mock.patch.object(pr, "has_it", return_value=False),
+        for rule in (mock.patch.dict(os.environ, CONFIG_DB_STATE=folder.name + "/db", AGENT_MACHINE_REGISTRY=folder.name + "/machines.json"), mock.patch.object(pr, "has_it", return_value=False), mock.patch.object(pr, "READ_SINCE", 0, create=True),
                      mock.patch.object(pr.db, "profile_here", return_value="own"), mock.patch.object(pr.db, "login_for", return_value="x"), mock.patch.object(pr.db, "query", return_value=["said"]),
                      mock.patch("record_sync.project", return_value="o/r"), mock.patch("overview_live.kept", side_effect=lambda text, *_: text), mock.patch.object(obligations, "store_roots", return_value=[self.root]),
                      mock.patch.object(pr, "read", side_effect=lambda _: list(self.list)), mock.patch.object(pr, "call", side_effect=self.call)):
@@ -81,10 +81,10 @@ class WhatHeTypes(unittest.TestCase):
         elif "status" in facts:
             self.list = [r for r in self.list if r["ref"] != said["ref"]]
 
-    def types(self, after, text, *does, first=False, read=True):
+    def types(self, after, text, *does, first=False, read=True, prs=(), kind="do"):
         ident = self.ob.write_message(self.root, "s", self.at + after, text)
         if read:
-            self.ob.write_parts(self.root, ident, [dict(quote=text, ask=text, type="do", prs=[], does=list(does), first=first)])
+            self.ob.write_parts(self.root, ident, [dict(quote=text, ask=text, type=kind, prs=list(prs), does=list(does), first=first)])
         return ident + "-1"
 
     def lines(self, now=None):
@@ -111,15 +111,53 @@ class WhatHeTypes(unittest.TestCase):
         self.assertEqual(send.call_count, 1)
 
     def test_this_first_waits_until_the_message_before_it_is_read(self):
-        self.types(0, "add a dark theme", "work")
-        login = self.types(10, "fix the login page", read=False)
-        this = self.types(15, "this first", first=True)
+        self.types(1900, "add a dark theme", "work")
+        login = self.types(1980, "fix the login page", read=False)
+        this = self.types(1985, "this first", first=True)
         pr.enlist(self.root)
-        self.assertEqual((self.top, [line.split(". ")[0] for line in self.lines()]), (None, ["1 of the list: add a dark theme", "fix the login page", "this first"]))
+        self.assertEqual((self.top, [line.split(". ")[0] for line in self.lines(time.time() + 1000)]), (None, ["1 of the list: add a dark theme", "fix the login page", "this first"]))
         self.ob.write_parts(self.root, login[:-2], [dict(quote="fix the login page", ask="fix the login page", type="do", prs=[], does=["work"])])
         pr.enlist(self.root)
         self.assertEqual(self.top, "ob " + login)
         self.assertNotIn(this, "".join(self.lines(time.time() + 2 * pr.AGAIN_S)))
+
+    def test_an_old_message_nobody_read_holds_up_no_first(self):
+        self.types(0, "mend the page", read=False)
+        theme = self.types(100, "add a dark theme", "work")
+        self.types(110, "this first", first=True)
+        pr.enlist(self.root)
+        self.assertEqual(self.top, "ob " + theme)
+        self.list.append(row("#12"))
+        self.types(1980, "mend the footer", read=False)
+        self.types(1985, "#12 first", first=True, prs=[12])
+        pr.enlist(self.root)
+        self.assertEqual(self.top, "#12", "he names it, so nothing is unclear")
+        self.types(1200, "mend the header", read=False)
+        self.types(1210, "this first", first=True)
+        pr.enlist(self.root)
+        self.assertEqual(self.top, "#12", "what he typed just before was never read: its lead says what goes first")
+
+    def test_only_what_he_typed_since_this_runs_is_told_as_unread(self):
+        for at, told in ((self.at + 5, 1), (self.at + 15, 0)):
+            with mock.patch.object(pr, "READ_SINCE", at):
+                pr.note(self.root, "told").unlink(missing_ok=True)
+                self.types(10, "mend the page", read=False)
+                self.assertEqual(len(self.lines()), told)
+
+    def test_work_that_looks_like_a_question_or_stands_beside_a_move_reaches_the_lead(self):
+        self.list = [row("#12")]
+        slow = self.types(0, "check why the signup is slow", "work", kind="question")
+        self.types(1, "is the page live?", "unclear", kind="question")
+        menu = self.types(2, "#12 needs a nicer menu somehow, top priority", "work", "unclear", first=True, prs=[12])
+        self.types(3, "#12 first", first=True, prs=[12])
+        pr.enlist(self.root)
+        self.assertEqual((self.top, [ident in line and "Is it work" in line for ident, line in zip((slow, menu), self.lines())], len(self.lines(time.time() + 2 * pr.AGAIN_S))), ("#12", [True, True], 2))
+
+    def test_the_lead_hears_without_the_database(self):
+        login = self.types(0, "fix the login page", "work")
+        with mock.patch.object(pr, "read", side_effect=pr.db.Away("down")):
+            self.assertEqual(pr.remind(self.root, lambda _, text: self.told.append(text), ask=False), "1 not handed out")
+        self.assertIn("--typed " + login, self.told[0])
 
     def test_what_fits_nothing_or_two_and_what_nobody_read_goes_to_the_lead(self):
         self.list = [row("red menu"), row("blue menu")]

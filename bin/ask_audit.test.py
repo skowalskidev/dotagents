@@ -134,21 +134,23 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
             self.assertEqual(read(prompt, quote), ["others"], prompt)
         self.assertEqual([read("pay the invoice", "pay the invoice", does) for does in (("pays", "work"), (), None, "work")], [["pays", "work"], [], [], []])
 
-    def test_the_list_step_goes_on_after_an_unconfirmed_send_and_ends_at_the_first_database_that_is_away(self):
+    def test_the_list_step_goes_on_after_an_unconfirmed_send_and_asks_no_more_once_the_database_is_away(self):
         import config_db
         import priorities
         with patch.object(config_db, "of_a_test", return_value=False), patch.object(priorities, "enlist", return_value="one") as first, patch.object(priorities, "pulls", return_value=""), \
                 patch.object(priorities, "remind", side_effect=SystemExit(4)), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(aa.enlist("/w", print), "one")
             first.side_effect = config_db.Away("down")
+            priorities.remind.reset_mock()
             self.assertIsNone(aa.enlist("/w", print))
+            self.assertEqual((priorities.pulls.call_count, priorities.remind.call_args[1]), (1, {"ask": False}), "the lead hears all the same, and nothing else is asked")
 
-    def test_the_watch_has_saved_its_look_before_it_asks_a_database_and_stops_at_the_first_that_is_away(self):
+    def test_the_watch_has_saved_its_look_before_it_asks_a_database_and_goes_through_every_folder(self):
         with tempfile.TemporaryDirectory() as home, patch.object(aa, "STATE_DIR", Path(home)), patch.object(aa.obligations, "store_roots", return_value=["/a", "/b"]), \
                 patch.object(aa, "enlist", side_effect=lambda *_: asked.append((Path(home) / "typed-watch.json").exists())) as step:
             asked = []
             aa._watch(NOW, print)
-        self.assertEqual((asked, step.call_count), ([True], 1))
+        self.assertEqual((asked, [call[0][2] for call in step.call_args_list]), ([True] * 3, [False, True, True]))
 
     def test_a_message_too_long_is_not_read(self):
         long = "add the button " * (aa.BATCH_CHARS // 10)

@@ -1363,23 +1363,27 @@ def typed(payload, model=auditor.model):
     return ident
 
 
-def enlist(root="", send=None):
+def enlist(root="", send=None, away=False):
     """What he typed goes on the one list of open work at once; what doesn't get there now goes with the next pass (_watch), which also tells
-    the lead (`send`) what nobody has yet. Without a folder: the rows of this machine's queue. None: the database is away."""
+    the lead (`send`) what nobody has yet. Without a folder: the rows of this machine's queue.
+    None: the database is `away`, and only the lead was told."""
     import config_db
     import priorities
     if config_db.of_a_test():
         return ""
     said = []
-    for step in (lambda: priorities.enlist(root), lambda: priorities.pulls(root), lambda: send and priorities.remind(root, send)) if root else (lambda: priorities.fill_when_new(HERE.parent),):
+    steps = [(True, lambda: priorities.enlist(root)), (True, lambda: priorities.pulls(root)), (False, lambda: send and priorities.remind(root, send, ask=not away))]
+    for on_database, step in steps if root else [(True, lambda: priorities.fill_when_new(HERE.parent))]:
+        if away and on_database:
+            continue
         try:
             said.append(step())
         except config_db.Away as why:
             print(f"priorities: {why}", file=sys.stderr)
-            return None
+            away = True
         except (Exception, SystemExit) as why:  # noqa: BLE001 - his row stands already, and a pass that fails here must not end the ones after it
             print(f"priorities: {type(why).__name__}: {why}", file=sys.stderr)
-    return "; ".join(filter(None, said))
+    return None if away else "; ".join(filter(None, said))
 
 
 # ------------------------------------------------------------------ nothing he types gets lost (30 Dec 2026)
@@ -1686,9 +1690,9 @@ def _watch(now, send):
     for name in broken:  # told, and kept for a person: no reader takes it up again
         with contextlib.suppress(OSError):
             (STATE_DIR / "prompts" / name).replace(STATE_DIR / "prompts" / (name + ".broken"))
-    for root in ["", *{*roots.values(), *map(str, obligations.store_roots())}]:  # last: a database that is away keeps no message of his from being looked at
-        if enlist(root, send) is None:
-            break
+    away = False
+    for root in ["", *{*roots.values(), *map(str, obligations.store_roots())}]:  # last: a database that is away keeps no message of his from being looked at, and is asked once
+        away = enlist(root, send, away) is None
     return len(unsent) - len(held_back)
 
 

@@ -443,10 +443,12 @@ def fill(cwd):
 PULLS_S = 600  # GitHub is asked once in ten minutes about the pull requests no other program here reads
 NOBODY = "not handed out yet"  # what a typed task waits for until its lead queued it, gave it to a worker or closed it
 HAND_OUT_S, AGAIN_S, TELL_MAX = 900, 86400, 20
+READ_S = 600  # the reading of a message has ended by then, with or without an answer
+READ_SINCE = 1798680600  # 31 Dec 2026 08:30 in Bangkok: what nobody read before this went live isn't told, there were 76 of them
 SAID_WAITS_S = 3600  # his message gets to the database some seconds after its task; without it after this long the task stands without the link
 
 
-def meant(row, tasks, listed):
+def meant(row, asks, listed):
     """The row that "this first" puts on top: the pull request he names, the one row his other words fit, else what he typed before it in that chat."""
     if row["names"]:
         return called(str(row["names"][0]))
@@ -455,8 +457,14 @@ def meant(row, tasks, listed):
         with contextlib.suppress(ValueError):
             return find(listed, bare)["ref"]
         return ""
-    before = [r for r in tasks if r.get("task") and r["session"] == row["session"] and (r["ts"], r["part"]) < (row["ts"], row["part"])]
-    return f"ob {max(before, key=lambda r: (r['ts'], r['part']))['id']}" if before else ""
+    before = [r for r in asks if (r.get("task") or not_read(r)) and r["session"] == row["session"] and (r["ts"], r["part"]) < (row["ts"], row["part"])]
+    last = max(before, key=lambda r: (r["ts"], r["part"]), default={})
+    return f"ob {last['id']}" if last.get("task") else ""
+
+
+def not_read(row):
+    import obligations
+    return row["state"] in ("open", "blocked") and obligations.unread(row)
 
 
 def note(root, kind):
@@ -496,8 +504,8 @@ def _enlist(root, done):
     listed = rows()
     try:
         for row in sorted(due, key=lambda r: (r["ts"], r["part"])):
-            if not row.get("task") and any(obligations.unread(r) and r["state"] in ("open", "blocked") and r["session"] == row["session"] and r["ts"] <= row["ts"] for r in asks):
-                continue  # what he typed before it is not split yet, so nobody knows what "this" is
+            if not row.get("task") and not row["names"] and any(not_read(r) and r["session"] == row["session"] and r["ts"] <= row["ts"] and time.time() - r["ts"] < READ_S for r in asks):
+                continue  # what he typed just before it is being read, so nobody knows what "this" is
             ref, new = f"ob {row['id']}", row["id"] not in sent
             if new and row.get("task"):
                 parent = next((called(str(n)) for n in row["names"] if any((r["ref"], r["project"]) == (called(str(n)), project) for r in listed)), None)
@@ -505,7 +513,7 @@ def _enlist(root, done):
                 told.append(f"{ref} is on the list")
             if new and row.get("first"):
                 listed = rows()
-                goal = ref if row.get("task") else meant(row, tasks, listed)
+                goal = ref if row.get("task") else meant(row, asks, listed)
                 one = next((r for r in listed if r["ref"] == goal), None)
                 if one:
                     # Minus its time: the newest "first" stands above every earlier one, of another profile too.
@@ -545,22 +553,22 @@ def has_it(row, queue, builds):
     return builds[owner]
 
 
-def remind(root, send, now=None):
+def remind(root, send, now=None, ask=True):
     """What he typed that nobody has after 15 minutes: a line each to the lead, again after a day or when a hand moved it up. Only plain work comes
-    with its command; for the rest the lead gets his words. No worker starts here: 1,076 typed asks had one closed within 15 minutes (31 Dec 2026)."""
+    with its command; for the rest the lead gets his words. Without `ask` no database is asked. No worker starts here: 1,076 typed asks had one closed within 15 minutes (31 Dec 2026)."""
     import machine_allocator
     import obligations
     import shlex
     now, file, done = now or time.time(), note(root, "told"), note(root, "json")
     moved_it = json.loads(done.read_text(encoding="utf-8")) if done.exists() else {}
     asks = [r for r in obligations.ours(obligations.store_state(root)[0].values()) if r["state"] in ("open", "blocked")
-            and (r.get("task") or r.get("unsure") or obligations.unread(r) or r.get("first") and r["id"] not in moved_it)]
+            and (r.get("task") or r.get("unsure") or obligations.unread(r) and r["ts"] > READ_SINCE or r.get("first") and r["id"] not in moved_it)]
     if not asks:
         return ""
     told = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
     queue, builds, profile, listed, due, away = machine_allocator.read_parked(), {}, db.profile_here(root), {}, [], None
     try:
-        listed = {r["ref"]: r for r in read(root) if r["profile"] == profile}
+        listed = {r["ref"]: r for r in read(root) if r["profile"] == profile} if ask else {}
     except (db.Away, db.Refused) as why:  # without its place the lead still hears of it
         away = why
     free = {r["id"] for r in asks if not has_it(r, queue, builds)}
@@ -579,7 +587,7 @@ def remind(root, send, now=None):
         lines.append(f"- {f'{n} of the list: ' if n < math.inf else ''}{overview.stop(cut(what, 160))} " + (
             f"python3 ~/.agents/bin/machine_allocator.py park --state queued --typed {row['id']} --cwd {shlex.quote(str(root))} --label {shlex.quote(label)}" if twin == row["id"]
             else f"({row['id']}) " + (f"The same words as {twin}: one of them is enough." if twin else "Nobody read it yet: what does he ask?" if obligations.unread(row)
-                                      else "What goes first? Nothing on the list, or more than one, fits." if row.get("first") else "Is it work, and does it need his word?")))
+                                      else "What goes first? Nothing on the list, or more than one, fits." if row.get("first") and row["id"] not in moved_it else "Is it work, and does it need his word?")))
     if due:
         try:
             gone = send(Path(root), "[from the priority list] Simon typed these and nobody has them. Queue one with its command (it starts when its place comes; --brief for a better one). One without a command "
