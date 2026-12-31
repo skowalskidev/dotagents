@@ -25,7 +25,7 @@ WHAT `compact` DOES for one repo root (each step skips a file another writer hol
      out first (bin/session_learning.py record-ledger); if that fails nothing is archived. Fallback ledgers
      (intent-ledger.<sid>.md) are left alone: they retain pending input until folded back.
   2. decisions.jsonl, under the flock decision_ledger.append takes: keeps every decision still pending or
-     queued, every finish-line decision, holds and cancels of the last 30 days, and everything from the last
+     queued, each whose end no line says, every finish-line decision, holds and cancels of the last 30 days, and everything from the last
      24 h; replay() of the kept file must equal the old one for every kept id or nothing is written.
   3. plans: in a live plan, done sections with no files attached move to the archive (revision-checked
      update); a plan whose every section is done and that is untouched for 3 days moves whole, under
@@ -313,14 +313,31 @@ def decisions_kept(root, rows):
     return [row for row in rows if (now() - _stamp(str(json.loads(row[1]).get("ts", ""))) < 30 * DAY if row[0] else row[1] in stays)]
 
 
+def _row(line):
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return {}
+    return row if isinstance(row, dict) else {}
+
+
 def _split_decisions(lines, state):
     """(lines that stay, lines for the archive, the ids that must read the same afterwards)."""
     t = now()
     keep_ids = set()
     has_policy = any(d.get("kind") == "standing" and d.get("action") in ("merge", "hold") for d in state.values())
+    ended = set()  # by a line of their own
+    for e in map(_row, lines):
+        if e.get("t") == "cancel":
+            ended.add(e.get("id"))
+        elif e.get("t") in ("rearm", "carry"):  # open again
+            ended.discard(e.get("id"))
     for d in state.values():
         age = t - _stamp(str(d.get("ts", "")))
         if (d["status"] in ("pending", "queued") or age < DAY
+                # An end that no line says is a rule of the code. When the rule goes, the order is open again wherever its line still stands:
+                # on 31 Dec 2026 three old orders stood open in the database, and this machine had dropped their lines.
+                or d["status"] in ("cancelled", "superseded") and d["id"] not in ended
                 or d.get("kind") in ("finish-line","standing")  # Policies and their cancellation history never expire.
                 or ((has_policy or d.get("pr")) and d["action"] in ("hold", "cancel"))
                 or (d["action"] in ("hold", "cancel") and age < 30 * DAY)):
