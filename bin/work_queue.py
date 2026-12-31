@@ -114,17 +114,20 @@ def queue_lock(wait=True, timeout=None):
     path = workers_path().with_suffix('.lock')
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a') as lock:
-        deadline = None if timeout is None else time.monotonic() + timeout
-        while deadline is not None:     # a typed command says it is waiting and gives up, never hangs in silence
+        began, told = time.monotonic(), False
+        while True:     # whoever waits says so, and a typed command gives up: none hangs in silence
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                if time.monotonic() >= deadline:
+                waited = time.monotonic() - began
+                if not wait or timeout is not None and waited >= timeout:
                     raise
+                if waited >= LOCK_TELL_S and not told:
+                    told = True
+                    print('the queue is held by a pass or another command; this waits %s' % (
+                        'until it is free' if timeout is None else 'up to %d s' % timeout), file=sys.stderr, flush=True)
                 time.sleep(.2)
-        else:
-            fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         yield
 
 
@@ -262,6 +265,46 @@ REFUSALS_KEPT = 400
 READING_S = 10 * 60     # a reading of the workers or the pull requests counts for this long
 ORDER_H = 24            # the lead's written order ends by itself
 SEATS = ('orchestrator', 'sub-orchestrator', 'reviewer')
+def leads_in(terms):
+    """The addresses of the live leads among the terminals."""
+    return {t.get('address') for t in terms if (t.get('labels') or {}).get('role') in SEATS}
+
+
+def follows_up(row, leads):
+    """The live worker a row waits for as its follow-up, or ''. A lead as owner, or the word "orchestrator", only says whose area the row is,
+    so the row starts like any other (31 Dec 2026: a lead's own job was left out of every pass, without a word)."""
+    import agent_roles
+    owner = str(row.get('owner') or '')
+    return '' if owner == 'orchestrator' or (agent_roles.terminal_of(owner) or owner) in leads else owner
+
+
+def left_out(rows, eligible, local, boundary, leads):
+    """{why: labels} of the queued rows a pass neither offers nor holds, and the reason on each row for whoever reads the queue."""
+    offered, out = {id(r) for r in eligible}, {}
+    for r in rows:
+        if r.get('state', 'queued') != 'queued' or r.get('discovery_hold') or id(r) in offered:
+            r.pop('left_out', None)
+            continue
+        why = ('another project, whose pass runs in its own folder' if not local(r) else
+                         'another login: ' + str(r.get('boundary')) if r.get('boundary') not in (None, boundary) else
+                         'its owner %s goes on with it' % follows_up(r, leads) if follows_up(r, leads) else
+                         'a follow-up for its worker' if r.get('stalled_followup') else 'its source offers nothing to start')
+        out.setdefault(why, []).append(r['label'])
+        if r.get('left_out') != why:   # an unchanged row is not written to the database again
+            r['left_out'] = why
+    return out
+
+
+def left_out_line(rows):
+    """One line for the queued rows the last pass left out without a hold, counted by reason."""
+    why = {}
+    for r in rows:
+        if r.get('left_out') and r.get('state', 'queued') == 'queued' and not r.get('discovery_hold'):
+            why.setdefault(r['left_out'], []).append(r['label'])
+    return why and 'LEFT OUT: ' + '; '.join('%d: %s (%s)' % (len(labels), reason, ', '.join(l[:50] for l in labels[:3]) + ', ...' * (len(labels) > 3))
+                                            for reason, labels in sorted(why.items(), key=lambda kv: -len(kv[1])))
+
+
 BREAKS = ('production-break', 'money-fault')   # they go before everything
 STEP_NAMES = ('payment', 'sign-up', 'first result', 'upgrade', 'messages or settings')   # pr_status.EFFECT_STEPS in words
 
@@ -953,14 +996,14 @@ def work_line(prs, unread):
         ' (%s is unread, so there may be more)' % unread if unread else '')
 
 
-def worth_more(job, rows, ts, known):
+def worth_more(job, rows, ts, known, leads=()):
     """[(row, why)] of the waiting rows of this project that are worth more than the job, best first. Waiting time counts in the
     queue, not here: one old row without a number once stood before 10 of 22 starts that were worth the same."""
     repo, order = repo_at(job.get('cwd') or job.get('project_root'), known), lead_order(ts)
     key = value_of(job, known, order, ts, aged=False)[0][:3]
     return [(r, why) for r, _, why in by_value(
                 [r for r in rows if r.get('state', 'queued') == 'queued' and repo_at(r.get('cwd') or r.get('project_root'), known) == repo
-                 and not r.get('discovery_hold') and not r.get('owner') and r.get('label') != job.get('label')], ts, known)
+                 and not r.get('discovery_hold') and not follows_up(r, leads) and r.get('label') != job.get('label')], ts, known)
             if value_of(r, known, order, ts, aged=False)[0][:3] < key]
 
 
@@ -977,7 +1020,7 @@ def start_by_name(job, terms, reason=None, claim=None):
     number = job_pr(job, known)
     job['merge_lane'] = bool(number and number in alloc.merge_order_prs(root))
     others = [r for r in rows if r is not own]
-    ahead, why = worth_more(job, others, ts, known), value_of(job, known, lead_order(ts), ts)[1]
+    ahead, why = worth_more(job, others, ts, known, leads_in(terms)), value_of(job, known, lead_order(ts), ts)[1]
     prs, unread = in_work(terms, others, ts, root, known, job.get('label'))
     evidence = dict(prs_in_work=None if unread else len(prs), value=why, past_queue=reason, in_value_order=not ahead)
     if not ahead or reason:
@@ -1458,8 +1501,10 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
     if loads is None:
         loads = fleet_loads(machines, rows, ts, looks)
     offered = rows if candidates is None else candidates
+    import agent_roles
+    own = worker if worker and any(r.get('owner') == worker for r in offered) and agent_roles.role_of(worker) not in SEATS else None   # a lead's row goes to a new worker
     for r in offered:   # what a live session would go on with is checked as the provider that session runs on
-        who = r.get('worker') if r.get('state') == 'paused' else worker if worker and r.get('owner') == worker else None
+        who = r.get('worker') if r.get('state') == 'paused' else own if own and r.get('owner') == own else None
         if kind := who and (who == worker and agent or session_agent(who)):
             r['session_agent'] = kind
     row, placement, reason = select(offered, machines, loads, ts, record=reserve, require_headroom=candidates is not None, provider_check=provider_check)
@@ -1479,7 +1524,7 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
     bound = row.get('worker') if row.get('state') == 'paused' else None
     worker_machine = machine_of(worker, machines) if worker else None
     worker_host = alloc.machine_alias({'machines': list(machines.values())}, worker_machine) if worker else None
-    if not bound and worker == row.get('owner') and worker_host == machine:
+    if not bound and own and own == row.get('owner') and worker_host == machine:
         bound = worker
     line = action_line(row, machine, bound)
     if reserve and bound:
@@ -1568,6 +1613,7 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
 # and is logged, never retried in the same prompt. The fix for a Codex server whose PAT cannot read check statuses:
 # every `gh pr list` there failed after 7-11 s, so three prompts in a row ended "Blocked by hook" (2026-12-11).
 PROMPT_BUDGET_S = 5.0
+LOCK_TELL_S = 3
 LOCK_WAIT_S = 45        # longest a typed queue command waits for the lock before it says so (exit 75, retry)
 PR_READ_S = 15          # the deferred reconcile's PR read: one read takes 4-6 s and that job owns 55 s
 PR_LAST_S = 180         # a pass picks by the last answer this young and reads the next one meanwhile: the read took 12 of its 26 s (31 Dec 2026)
@@ -2919,6 +2965,8 @@ def report_to(row, rows, live, profile, parent):
     asked, top = row.get('asked_by') or '', parent and dict(address=parent, area='')
     if not live:
         return top
+    owner = agent_roles.terminal_of(row.get('owner'))
+    asked = asked or (owner if owner in live['tops'] or owner in live['subs'] else '')
     if asked in live['tops']:
         return top or dict(address=asked, area='')
     lead = asked if (live['subs'].get(asked) or {}).get('profile') == profile else ''
@@ -3466,7 +3514,7 @@ def prepare_launch(args):
     result['refused'] = {**result.get('refused', {}), **crowded}
     value = value_of(row, known, lead_order(ts), ts)[1]
     evidence = dict(prs_in_work=None if unread else len(prs), value=value, past_queue=row.get('past_queue'),
-                    in_value_order=not worth_more(row, others, ts, known))
+                    in_value_order=not worth_more(row, others, ts, known, leads_in(getattr(args, 'terms', None) or ())))
     with alloc.migration_log(history=False) as (_, append):
         append(dict(t='queue-launch-placement', decision_id=args.claim, at=alloc.now(), label=row['label'], far=bool(row.get('cwd')) and near != row['cwd'], waited_s=int(ts - (row.get('at') or ts)),
                     to=p['name'], unavailable_checkouts=excluded, load_before=alloc.load_snapshot(loads),
@@ -3984,12 +4032,12 @@ def bind_live_owners(rows, terms, ts=None, apply=True, machines=None):
     if not terms:
         return []
     launch_brief_text.cache_clear()   # a file may have changed since the last pass
-    taken = {r.get('worker') for r in rows if r.get('worker')}
+    taken, leads = {r.get('worker') for r in rows if r.get('worker')}, leads_in(terms)
     receipts, out = {}, []
     for r in rows:
-        # A row with an owner is a follow-up for that live worker (take_next sends it there); a waiting-human
+        # A row whose owner is a worker is a follow-up for it (take_next sends it there); a waiting-human
         # row's worker already reported and waits on Simon.
-        if r.get('worker') or r.get('owner') or r.get('state', 'queued') not in ('queued', 'running'):
+        if r.get('worker') or follows_up(r, leads) or r.get('state', 'queued') not in ('queued', 'running'):
             continue
         address, why = terminal_for_row(r, terms, taken, receipts)
         if not address:
@@ -4583,9 +4631,9 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         return row_project(row) == project or (
             not row_project(row) and (row.get('project_root') == common or row.get('cwd') in (root, common)
                 or (row.get('cwd') and str(Path(row['cwd']).resolve()) in (root, common))))
-    existing = [r for r in rows if local_row(r)]
+    existing, leads = [r for r in rows if local_row(r)], leads_in(terms)
     eligible = [r for r in existing if r.get('state') == 'queued' and r.get('boundary') in (None, boundary) and not r.get('refilled')
-                and not r.get('source_id') and not r.get('owner') and not r.get('stalled_followup')
+                and not r.get('source_id') and not follows_up(r, leads) and not r.get('stalled_followup')
                 and not ob_row(r)]
     added = []
     def offer(key, label, brief, generation, constraints, owner=None):
@@ -4840,8 +4888,8 @@ def prepare_reconcile(args):
             if (r.get('source_id') and r.get('project_key') == project and r.get('state') == 'queued'):
                 r['discovery_hold'] = unknown
             if (r.get('state') != 'queued' or any(r.get(key) for key in
-                    ('owner', 'worker', 'on', 'refilled', 'source_id', 'stalled_followup', 'constraints_pending', 'discovery_hold'))
-                    or r.get('boundary') != boundary
+                    ('worker', 'on', 'refilled', 'source_id', 'stalled_followup', 'constraints_pending', 'discovery_hold'))
+                    or follows_up(r, leads_in(terms)) or r.get('boundary') != boundary
                     or not (r.get('where') in alloc.WHERE or r.get('platform') in ('any', 'linux', 'macos'))
                     or not r.get('cwd') or (project_key(r['cwd']) or row_project(r)) != project):
                 continue
@@ -4864,6 +4912,7 @@ def prepare_reconcile(args):
         stage('sources')
         eligible, added = discover_event_work(view, root, project, boundary, prs, obligation_rows, terms, now_ts(), completed, notes, shared['waits'])
         stage('leads')
+        shared['left_out'] = left_out(view, eligible, lambda r: (row_project(r) or (r.get('cwd') and project_key(r['cwd']))) == project, boundary, leads_in(terms))
         ask_leads(view, [r for r in eligible if r.get('decision_id') not in probes], root, prs or [], shared)
     rows.extend(view[len(rows):])  # discovery only appends new rows to the projected view
     resume = next((r for r in pending if r.get('decision_id') in probes and
@@ -4991,7 +5040,8 @@ def cmd_reconcile(args):
             result.update(retryable=True, sleep_handover='pending; see native census and retained owners')
         result.update(passes=passes, launched_count=sum(bool(r.get('launched')) for r in passes))
     journal = [dict(t='queue-reconcile-result', at=alloc.now(), event_id=args.event_id, session=args.session,
-                    elapsed_s=round(time.monotonic() - started_at, 2), stages=stages[:-1], **result)]
+                    elapsed_s=round(time.monotonic() - started_at, 2), stages=stages[:-1],
+                    **({'left_out': left} if (left := args.pass_facts.get('left_out')) else {}), **result)]
     if passes and result.get('held'):  # the last pass repeats the result's own reason, 20 KB on a full queue
         journal[0]['passes'] = [{k: v for k, v in p.items() if k != 'held' or v != result['held']} for p in passes]
     try:
@@ -5101,6 +5151,7 @@ def cmd_check(args):
                                             active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root),
                                             merge_prs=orders, ours=project_rows(root), named=named)
     found = bound + found + queue_findings + [line for tell in (held_line, waits_line) if (line := tell([r for r in rows if named(r)]))]
+    found += [line] if (line := left_out_line(rows)) else []
     # Every open ask of Simon's is checked for a live owner and movement; its lines lead the output so they are
     # never buried under IDLE and NOT LAUNCHED lines (bin/ask_watch.py).
     watch_state = ask_watch.read_state()

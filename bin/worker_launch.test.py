@@ -601,7 +601,7 @@ def test_platform_placement_and_receipt():
             receipt = json.loads(worker_launch.receipt_path(result['address']).read_text())
             check(receipt['needs'] == expected_need, f'expected {expected_need} receipt, got {receipt["needs"]}')
             check(launched[-1] == receipt['brief'] and launched[-1].startswith(brief.partition(catalog_separator)[0]), 'the first prompt and its receipt differ, or lost the task')
-            check(launched[-1].count(catalog_separator) == 1 and 'connector_registry.py catalog' in launched[-1], 'the brief does not name the catalog exactly once')
+            check(launched[-1].count(catalog_separator) == 1 and 'connector_registry.py resolve' in launched[-1], 'the brief does not name the catalog exactly once')
             check(sum(map(len, launched)) < 2500, f'the launch command holds {sum(map(len, launched))} letters: Herdr sends them at each change of a worker')
             journal = Path(os.environ['AGENT_ORCHESTRATOR_LOG'])
             event = json.loads(journal.read_text().splitlines()[-1])

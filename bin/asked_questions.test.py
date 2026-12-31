@@ -20,6 +20,7 @@ os.environ["AGENT_PROMPT_STATE"] = STATE.name
 
 DAY = 86400
 T0 = 1_797_000_000
+KEY_IS_OPEN = aq.key_is_open  # the real one: the tests of the rows ask no key of this machine
 
 
 def reply(steps, t=T0, sid="chat", **more):
@@ -119,6 +120,130 @@ class Acts(unittest.TestCase):
                        asked("send me the billing project id from the console when you can.", T0 + 5),
                        asked("create the voice key in your account.", T0 + 9)])
         self.assertEqual([(q["times"], q["first"], q["last"]) for q in got], [(2, T0, T0 + 5), (1, T0 + 9, T0 + 9)])
+
+
+class Tried(unittest.TestCase):
+    """31 Dec 2026: a key was locked after a restart. Four agents passed on "only Simon can unlock it" and he was asked for an hour, while his
+    keychain opened it all along. The sentences are the real ones; the machine is called "the box" here."""
+    FIRST = ("BLOCKED, the phone part: the box can't be reached from the Mac: hc says 'needs a login typed by a person'. Cause, read just now: the ssh key for the box (~/.ssh/id_rsa) has a "
+             "passphrase, and since the Mac's restart this morning it is no longer unlocked; the box itself answers on the network. Only Simon can unlock it, in a Terminal on the Mac: "
+             "ssh-add --apple-use-keychain ~/.ssh/id_rsa . I asked for nothing else and tried nothing around it.")
+    SECOND = ("the box can't be reached since the Mac's restart: its line uses ~/.ssh/id_rsa, which has a passphrase, and nothing unlocked it (the others use another key and came back). "
+              "Simon unlocks it once with ssh-add --apple-use-keychain ~/.ssh/id_rsa. For 'every restart is seamless': prepare that it comes back like the other two.")
+    TO_HIM = ("The box isn't reachable: its access key has been locked since this morning's restart, and only you know its passphrase.\n\n"
+              "Your part: run this once in a Terminal on your Mac and type the passphrase:\n`ssh-add --apple-use-keychain ~/.ssh/id_rsa`\n\n- **What waits:** all work there.")
+    ASKED = ("**Your part:** unlock the connection from this Mac to the box. Paste this into a Terminal on the Mac, then type the passphrase of your SSH key once:\n\n"
+             "```\nssh-add --apple-use-keychain ~/.ssh/id_rsa\n```")
+    OTHER = "**Your part:** paste this in a Terminal window and type your Mac password:\n\n```\nsudo killall fseventsd\n```\n\n- **Why:** this macOS service holds 18 GB."
+    AGAIN = "Nothing new needed from you; the one step for the box still stands."
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        (self.root / ob.STORE).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / ob.STORE).write_text("")
+        key = patch.object(aq, "key_is_open", return_value=False)
+        self.key = key.start()
+        self.addCleanup(key.stop)
+
+    def rows(self):
+        return [r for r in ob.store_state(self.root)[0].values() if r.get("act")]
+
+    def lines(self, sid):
+        return [line for _, line in aq.untried(self.root, sid, ob.store_rows(self.root))]
+
+    def run_tried(self, ident, words):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                return aq.main(["tried", ident, words, "--root", str(self.root)]), ""
+            except SystemExit as stop:
+                return stop.code, err.getvalue()
+
+    def test_the_step_is_one_row_from_the_first_who_says_it_to_the_reply_that_asks_him(self):
+        self.assertEqual(len(aq.note_acts(self.root, "lead", self.FIRST, T0, "message")), 1)
+        for n, (text, kind) in enumerate(((self.SECOND, "message"), (self.TO_HIM, ""), (self.ASKED, "")), 1):
+            self.assertTrue(aq.act_steps(dict(text=text, kind=kind)), text)
+            self.assertEqual(aq.note_acts(self.root, "chat", text, T0 + n, kind), [], "the row of the first one stands for it")
+        self.assertEqual([(r["ts"], r["item"][:31], r["next"]) for r in self.rows()], [(T0, "only he can, not tried yet: Onl", aq.TRY_NEXT)])
+        self.assertIn("ssh-add --apple-use-keychain", self.rows()[0]["item"], "the row says what he would paste")
+
+    def test_a_reminder_without_the_step_is_not_read_and_needs_no_row_of_its_own(self):
+        """No list of phrases finds this one. It was said twenty times that hour; the row of the first message carries it."""
+        self.assertEqual(aq.act_steps(dict(text=self.AGAIN)), [])
+        self.assertEqual(aq.act_steps(dict(text="Only you can approve merges, money, access and messages to people.")), [], "how we work, no step")
+
+    def test_two_steps_that_share_only_the_words_of_every_paste_are_two(self):
+        ids = aq.note_acts(self.root, "chat", self.OTHER, T0) + aq.note_acts(self.root, "chat", self.ASKED, T0 + 50)
+        self.assertEqual((len(set(ids)), [r["ts"] for r in self.rows()]), (2, [T0, T0 + 50]))
+        self.assertIn("sudo killall fseventsd", self.rows()[0]["item"])
+
+    def test_who_holds_an_untried_step_is_told_to_try_and_a_look_that_failed_is_no_try(self):
+        ident, = aq.note_acts(self.root, "lead", self.FIRST, T0, "message")
+        self.assertEqual((len(self.lines("lead")), self.lines("another chat")), (1, []))
+        for words in ('Tried: ssh-add: "User interaction is not allowed"', 'Tried: the key behind a locked screen: "no output"', 'Tried: the box over ssh: "Operation timed out"',
+                      "Not ours to try: only Simon knows its passphrase", "Tried: everything", ""):
+            self.assertEqual(self.run_tried(ident, words)[0], 2, words)
+            self.assertIn("not tried yet", self.rows()[0]["item"])
+        self.assertEqual(self.run_tried(ident, 'Tried: ssh-add without a terminal: "incorrect passphrase supplied"')[0], 0)
+        row, = self.rows()
+        self.assertEqual((row["tried"], row["next"], row["ts"], row["session"]), ('Tried: ssh-add without a terminal: "incorrect passphrase supplied"', aq.ACT_NEXT, T0, "lead"))
+        self.assertTrue(row["item"].startswith("only he can: "))
+        self.assertEqual(self.lines("lead"), [])
+
+    def test_a_step_that_is_his_by_nature_says_so_and_is_not_sent_round(self):
+        for why in ("the sign-in to his own account", "a yes for money", "his phone in his hand"):
+            text = f"**Your part:** sign in to the shop console {why[:9]}, then reply `shop open`.\nNot ours to try: {why}."
+            self.assertEqual([q["tried"] for q in aq.acts([dict(t=T0, sid="chat", text=text)])], ["Not ours to try: " + why])
+
+    def test_each_step_of_a_reply_has_its_own_try_and_a_later_one_reaches_the_row(self):
+        both = reply(['Paste me the project id from the billing console. Tried: the console by its API: "403 Forbidden".', "Create the voice key in your account."])
+        self.assertEqual([bool(q["tried"]) for q in aq.acts([both])], [True, False])
+        ident, = aq.note_acts(self.root, "chat", Acts.SIGN_IN, T0)
+        again = dict(t=T0 + 90, sid="chat", text=Acts.SIGN_IN + ' Tried: the saved session: "401 signed out".')
+        with patch.object(aq, "read", lambda *_: ([], [again])), patch.object(ob, "pr_states", lambda *_a, **_k: {}):
+            aq.keep(self.root, now=T0 + 100)
+        self.assertEqual([(r["id"], r["ts"], r["tried"]) for r in self.rows()], [(ident, T0, 'Tried: the saved session: "401 signed out"')])
+
+    def test_the_way_it_was_opened_stands_with_it_the_next_time_and_an_open_key_closes_it(self):
+        ident, = aq.note_acts(self.root, "lead", self.FIRST, T0, "message")
+        ob.store_add(self.root, dict(t="close", id=ident, ts=T0 + 60, evidence="done: opened with the passphrase saved in his keychain"))
+        self.assertEqual(aq.note_acts(self.root, "lead", self.FIRST, T0 + 9000, "message"), [ident])
+        self.assertIn("Last time: done: opened with the passphrase saved in his keychain", self.lines("lead")[0])
+        self.key.return_value = True
+        self.assertEqual((self.lines("lead"), self.rows()[0]["state"]), ([], "closed"))
+
+    def test_only_a_key_that_the_step_names_closes_it(self):
+        import tab_resume
+        with patch.object(tab_resume, "his_mac", return_value=True), patch.object(tab_resume, "keys", return_value={"box-a": ["/k/id_rsa"], "box-b": ["/k/other"]}), \
+                patch.object(tab_resume, "in_agent", side_effect=lambda f: f == "/k/id_rsa"):
+            for item, want in (("unlock the connection to box-a", True), ("ssh-add ~/.ssh/id_rsa", True), ("unlock the connection to box-b", False), ("sign in on box-a", False),
+                               ("unlock the phone", False)):
+                self.assertEqual(KEY_IS_OPEN(dict(item=item)), want, item)
+
+    def test_the_hooks_write_it_and_the_chat_that_hears_it_is_told_in_the_same_prompt(self):
+        prompt = dict(hook_event_name="UserPromptSubmit", session_id="lead", cwd=str(self.root), transcript_path="", prompt=f'<hc from="t2">{self.FIRST}</hc>')
+        with patch.dict(os.environ, HOME=str(self.root), AGENT_DELEGATED_WORKER="0"), patch.object(ob, "_root", lambda _=None, **_k: self.root), patch.object(ob, "pr_states", return_value={}):
+            ob.capture_prompt(prompt)
+            told = str(ob.prompt_context(dict(prompt, prompt="go on")))  # two prompts at once: only the first one's text comes here
+            self.assertIn("named as a step only Simon can do, and no try stands with it", told)
+            self.assertIn("Only Simon can unlock it", told)
+            ob.hook(dict(hook_event_name="Stop", session_id="chat", cwd=str(self.root), transcript_path="", stop_hook_active=False, last_assistant_message=self.OTHER))
+            self.assertEqual(sorted((r["session"], "killall" in r["item"]) for r in self.rows()), [("chat", True), ("lead", False)])
+            with patch.dict(os.environ, AGENT_DELEGATED_WORKER="1"):
+                ob.hook(dict(hook_event_name="Stop", session_id="helper", cwd=str(self.root), transcript_path="", stop_hook_active=False, last_assistant_message=Acts.SIGN_IN))
+            self.assertEqual(len(self.rows()), 2, "a helper's own reply reaches its lead, not him")
+
+    def test_the_status_says_it_on_the_line(self):
+        import datetime
+        import pr_status
+        now = datetime.datetime.now(datetime.timezone.utc)
+        aq.note_acts(self.root, "chat", self.ASKED, T0)
+        said = lambda: pr_status.glance_ask(dict(self.rows()[0]), now, {})  # noqa: E731
+        self.assertIn("**Not tried yet: Unlock the connection", said()[1])
+        self.assertTrue(said()[2].startswith("Not tried yet: "))
+        self.run_tried(self.rows()[0]["id"], 'Tried: ssh-add: "incorrect passphrase supplied"')
+        self.assertNotIn("Not tried yet", said()[1])
 
 
 class Keeping(unittest.TestCase):
