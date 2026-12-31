@@ -793,6 +793,11 @@ def keep_relaying(alive):
             time.sleep(30)  # the five-minute reading goes on meanwhile
 
 
+def keep_asking(alive):
+    import config_db_line
+    config_db_line.keep_asking(alive)
+
+
 def newer_code(since):
     """A file this program runs has changed after `since`, and is no longer being written."""
     here, changed = Path(__file__).parent, []
@@ -908,8 +913,9 @@ def fleet_command(cmd, root, sid):
             if select.select([wake],[],[],min(delay,rest) if pending else delay)[0]:
                 os.read(wake,4096)
         over = threading.Event()
-        relay = threading.Thread(target=keep_relaying,args=(lambda: subscribed() and not over.is_set(),),daemon=True)
+        relay, asks = (threading.Thread(target=loop,args=(lambda: subscribed() and not over.is_set(),),daemon=True) for loop in (keep_relaying,keep_asking))
         relay.start()
+        asks.start()
         try:
             scheduled_slots(state['epoch'],state['interval_s'],alive,
                             lambda due: fleet_tick(root,sid,state,due), sleep=wait_or_event)
@@ -917,6 +923,7 @@ def fleet_command(cmd, root, sid):
             if again:
                 over.set()
                 relay.join(330)  # what it hands over now goes out first
+                asks.join(30)
         finally:
             os.close(wake)
     finally:

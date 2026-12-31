@@ -626,6 +626,37 @@ class Sync(base.Real):
         with self.reading("two"):
             self.assertEqual(rs.old(root), "")
 
+    def test_what_one_program_asked_for_all_nobody_asks_again_and_only_an_answer_counts(self):
+        """31 Dec 2026: 390 questions an hour for new messages, each in a connection of its own, and none had one."""
+        for i in range(3):
+            self.opened("one", f"p{i}", owner="t17")
+        self.run_on("one")
+        self.filled("two")
+        root = self.sides["two"]
+        with self.reading("two") as here, mock.patch.object(rs, "CALM_S", 20), mock.patch.object(rs, "WAIT", False):
+            asked = rs.notes(*rs.known(str(root))).with_suffix(".asked")
+            os.utime(asked, (0, 0))
+            self.assertEqual(rs.look_ahead(root), "")
+            with mock.patch.object(rs.db, "query", side_effect=AssertionError("asked again")):
+                self.assertEqual(set(ob.store_state(root)[0]), {"p0", "p1", "p2"})
+            self.assertEqual((here.started.call_count, rs.old(root)), (0, ""))
+            at = time.time() - 21  # the loop's line hangs or is cut since then
+            os.utime(asked, (at, at))
+            with mock.patch.object(rs.db, "query", side_effect=rs.db.Away("cut")), self.assertRaises(rs.db.Away):
+                rs.look_ahead(root)
+            self.assertEqual(asked.stat().st_mtime, at, "no answer is no question asked")
+            ob.store_state(root)
+            here.started.assert_called_once_with(root, "load")  # the reader asks for itself
+        self.write("one", "obligations", json.dumps(dict(t="open", id="late", ts=time.time(), item="x", owner="t1")))
+        self.run_on("one")
+        with self.reading("two") as here:
+            os.utime(asked, (at, at))
+            self.assertEqual(rs.look_ahead(root), "")
+            here.started.assert_called_once_with(root, "load")  # what is new comes in through a program of its own
+            self.assertEqual(asked.stat().st_mtime, at)
+            self.assertEqual(rs.fetch(root), "")
+            self.assertIn("late", ob.store_state(root)[0])
+
     def test_a_database_that_hangs_costs_a_reader_one_second(self):
         slow = self.tmp / "slow-psql"
         slow.write_text("#!/bin/sh\nexec sleep 30\n")

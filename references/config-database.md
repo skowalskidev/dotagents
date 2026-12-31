@@ -22,10 +22,16 @@ TEST: no machine of the fleet has a running Postgres that a config program start
 
 Supabase counts [5 GB of traffic a month](https://supabase.com/docs/guides/platform/manage-your-usage/egress) for the organization, the
 pooler's too. Its month starts on the day the organization was made; the dashboard names the end under "Upcoming Invoice".
-- Every answer is one line, `bytes time asker`, in `state/config-db/<profile>/traffic/<month>`; 4.5 kB more counts for each connection.
+- Every answer is one line, `bytes time asker`, in `state/config-db/<profile>/traffic/<month>`. A connection costs 4.3 kB more, measured on 31 Dec
+  2026 (3.5 kB are the server's certificates), and a further question in an open one 90 bytes; its asker then stands behind a `~`.
   Each machine reports what its month reaches once a day, as `kpi_reading` `traffic.<machine>`.
 - Most of it is connections, not rows, so what belongs together shares one: `config_db.query` takes a list of statements. Lines go out and are
-  read back in one, a pass over the items reads all four lists in one and sends in a second, and ten kept writes go together.
+  read back in one, a pass over the items reads all four lists in one and sends in a second, and ten kept writes go together. A program
+  that asks more than once does it inside `config_db.one_line()`.
+- What all programs of a machine ask again and again (new messages, the item lists, the one list) one of them asks for all, every 15 s in
+  connections that stay open: `bin/config_db_line.py`, a thread of a program that lives on anyway (on the home machine the fleet watch), the first
+  one by a lock. The others read the copies it leaves, none older than 20 s, and the list never one from before a write of this machine.
+  With the line hung, cut or gone each asks for itself, so no old hold passes for a current one. Start no program for it.
 - A read brings what is new: a row of an item that this machine holds at the same revision comes without its body.
 - A list that is asked for often and seldom changes comes through `if_changed` in `bin/config_db.py`: the database makes it at each call and
   sends only the rows whose fingerprint this machine's copy does not have, and the order, much as
