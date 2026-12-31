@@ -78,8 +78,11 @@ def findings(rows, before=None):
             add('journal-errors', '%d errors since previous sample' % logs['journal_errors'])
         if any(logs.get('failed_units', {}).values()):
             add('failed-units', 'systemd units failed; see latest.json metadata')
-        if logs.get('unknown'):
-            add('unknown-logs', ', '.join(logs['unknown']))
+        # A Mac's error count takes longer to read than its limit and nothing acts on it: no finding each pass, the gap stays in the
+        # reading and in the status table (31 Dec 2026).
+        gaps = [g for g in logs.get('unknown') or [] if g != 'unified-log-timeout']
+        if gaps:
+            add('unknown-logs', ', '.join(gaps))
         if not row.get('herdr_available'):
             add('unknown-terminals', 'Herdr liveness unavailable')
         if row.get('stale_candidates'):

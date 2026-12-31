@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location('ask_watch', HERE / 'ask_watch.py')
 aw = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(aw)
+import github_fake  # noqa: E402
 
 T0 = 1797851381.0                      # 11:09 UTC, the order's ledger time
 NOW = T0 + 124 * 60
@@ -92,7 +93,16 @@ class MergeOrder(unittest.TestCase):
     def test_live_worker_or_armed_merge_is_left_alone(self):
         live = dict(CLAIMED, worker='server/t5')
         self.assertEqual(run([ORDER], [live], alive=LIVE)[0], [])
-        self.assertEqual(run([ORDER], [], prs=[dict(PR, autoMergeRequest={'enabledAt': 'x'})])[0], [])
+        for at_github in (github_fake.ARMED, github_fake.QUEUED):
+            self.assertEqual(run([ORDER], [], prs=[github_fake.row(2561, **at_github)])[0], [])
+
+    def test_a_conflict_or_a_red_check_on_auto_merge_goes_on_in_the_queues_own_row(self):
+        for stopped in (dict(mergeStateStatus='DIRTY'), dict(conclusion='FAILURE')):
+            held = {'label': 'ob o-af8a8b08', 'state': 'queued', 'discovery_hold': 'GitHub has it'}
+            own = {'label': '#2561 change', 'state': 'queued', 'priority': 'normal', 'source_id': 'org/app/pr/2561'}
+            lines, _, _, rows, _ = run([ORDER], [held, own], prs=[github_fake.row(2561, **github_fake.ARMED, **stopped)])
+            self.assertIn('promoted queue row "#2561 change"', lines[0])
+            self.assertEqual([(r['label'], r.get('discovery_hold')) for r in rows], [('ob o-af8a8b08', 'GitHub has it'), ('#2561 change', None)])
 
     def test_live_terminal_named_for_the_pr_owns_it(self):
         """t1 relaunched #2561 by hand as merge-2561 while claim 056f1abe sat unbound: no duplicate launch."""

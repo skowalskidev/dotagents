@@ -459,6 +459,9 @@ def observer_parent(root,sid):
     return None
 
 
+PLACEMENTS = []  # started and not waited for: collected before the watch starts itself in place
+
+
 def request_queued_placement(root,sid,state,due):
     import hashlib
     import machine_allocator as alloc
@@ -475,9 +478,10 @@ def request_queued_placement(root,sid,state,due):
     try:
         argv = [sys.executable, str(Path(alloc.__file__).with_name('work_queue.py')), 'reconcile',
                 '--root',str(root),'--session',sid,'--event-id',key,'--drain-capacity','--json']
-        subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,),
-                         env=dict(os.environ, AGENT_FLEET_CLOCK_EVENT='1', AGENT_PROMPT_BACKGROUND='1'))
+        child = subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,),
+                                 env=dict(os.environ, AGENT_FLEET_CLOCK_EVENT='1', AGENT_PROMPT_BACKGROUND='1'))
+        PLACEMENTS[:] = [c for c in PLACEMENTS if c.poll() is None]+[child]
         return True
     except OSError:
         return False  # A deleted target or failed queue spawn must not terminate the shared sampler.
@@ -660,9 +664,10 @@ def named_here(root):
 def deployed_reading():
     import obligations
     import outcome_verification
-    # The list of merges takes up to 8 of the 15 seconds and one deploy up to 7, so they take turns (27 Dec 2026: every read timed out).
+    # The merges are asked for in each look: taking turns with the deploys, a merge waited ten minutes, or for good (31 Dec 2026).
     limit, tick = time.monotonic()+15, int(time.time()//FLEET_PERIOD)
-    refresh = {} if tick%2 else obligations.refresh_product_inventories(time.monotonic()+8)
+    refresh = obligations.refresh_product_inventories(time.monotonic()+8)
+    limit = max(limit, time.monotonic()+12)   # a slow list of merges leaves the deploys their time
     from concurrent.futures import ThreadPoolExecutor
     readings = []
     latest = {}
@@ -677,7 +682,7 @@ def deployed_reading():
             for pr in window['prs']:
                 candidates[pr['url']] = pr
     roots = set(obligations.registered_product_roots(limit)) | set(merged)
-    first = tick//2 % (len(roots) or 1)   # the budget often ends early: each repository is first in turn
+    first = tick % (len(roots) or 1)   # the budget often ends early: each repository is first in turn
     red_until = max(limit,time.monotonic()+8)
 
     def red_of(root):
@@ -777,6 +782,7 @@ def relay_on_mark(alive=lambda: True, popen=subprocess.Popen, run=subprocess.run
     finally:
         if events:
             events.kill()
+            events.wait(5)
 
 
 def keep_relaying(alive):
@@ -923,6 +929,9 @@ def fleet_command(cmd, root, sid):
     finally:
         os.close(fd)
     if again:
+        for child in PLACEMENTS:  # the code that starts in place knows none of them: each stayed as an ended process (31 Dec 2026)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(60)
         os.execv(sys.executable,[sys.executable,*sys.argv])
     return 0
 
