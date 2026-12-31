@@ -233,7 +233,7 @@ dropped, renamed or traded away silently: the second reader of a landing reads e
    - DO count what a repair costs while it runs, not only what it repairs. A repair first changes or removes what is there. Something new that runs by itself says in its commit what it costs per hour (processor seconds, text put into chats) and what goes for it, and the reader of the landing looks at that first.
    - DO let what runs by itself run once for all chats, and only when something changed.
    - DON'T keep a hook, timer or background program that showed no use in 30 days. The nightly run takes it out with its tests and texts and names what still catches its fault. What protects money, access, secrets, messages, deleting and others' work stays, and gets cheaper.
-   - EXAMPLE: in December the scripts and hooks grew from 52,000 to 244,000 lines with their tests, each one a repair of a real fault or a wish of his. Of 2,032 KPI lines in the commits about 1,600 claimed a gain, 14 a loss and 16 named the processor. On 31 December they used about half of the Mac he works at and the chats a twentieth.
+   - EXAMPLE: in December the scripts and hooks grew from 52,000 to 244,000 lines with their tests. Of 149 new scripts 69 name his words in their commit, 80 don't, and 35 mention the nightly or after-session learning. Of 2,032 KPI lines in the commits about 1,600 claimed a gain, 14 a loss and 16 named the processor. On 31 December they used about half of the Mac he works at and the chats a twentieth.
    - TEST: our own programs' share of each machine's processor, day average, under 10 in 100; text our hooks add per message, going down.
    - TEST: a landing after which that share rose, not looked at the same day = 0.
 
