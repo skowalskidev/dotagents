@@ -359,7 +359,40 @@ def tell_moved(pages, me):
                 page.write_text(page.read_text(encoding="utf-8").replace(f"moved: {head['moved']}", f"moved: {head['moved']} told", 1), encoding="utf-8")
 
 
-def write_page(info, session, cwd, argv):
+def codex_chat(info):
+    """Only the caller's live native thread, never a sibling's launch arguments or a saved page."""
+    address, session = os.environ.get("HC_TERMINAL_ID", ""), os.environ.get("CODEX_THREAD_ID", "")
+    if (not re.fullmatch(r"t[\w-]+", address) or info.get("address") != address or info.get("state") != "live"
+            or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", session)):
+        raise SystemExit("tab_resume: Codex must save its own live terminal with a native thread id")
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    paths = list((home / "sessions").glob(f"*/*/*/rollout-*{session}.jsonl"))
+    if len(paths) != 1 or any(p.is_symlink() for p in (paths[0], *paths[0].parents)):
+        raise SystemExit("tab_resume: no unique native Codex session metadata")
+    try:
+        with paths[0].open(encoding="utf-8") as source:
+            meta = json.loads(source.readline())
+        data = meta["payload"]
+        cwd = data["cwd"]
+        if (meta.get("type") != "session_meta" or data.get("id") != session or data.get("originator") != "codex-tui"
+                or data.get("source") != "cli"
+                or not isinstance(cwd, str) or not Path(cwd).is_absolute() or Path(cwd).resolve() != Path.cwd().resolve()
+                or any(ord(c) < 32 or ord(c) == 127 for c in cwd)):
+            raise ValueError("native metadata does not match")
+    except (OSError, ValueError, KeyError, TypeError):
+        raise SystemExit("tab_resume: Codex native metadata does not match this thread and folder") from None
+    return session, cwd, [str(Path.home() / ".agents/bin/codex-launch.py"), "resume", session]
+
+
+def codex_note(cwd, address):
+    """The current return note at its exact local address, without following links."""
+    path = Path(cwd) / ".context" / f"resume-rotate-{address}.md"
+    if any(p.is_symlink() for p in (path, *path.parents)) or not path.is_file():
+        raise SystemExit("tab_resume: save this terminal's return note without symlinks first")
+    return str(path)
+
+
+def write_page(info, session, cwd, argv, *, codex=False):
     """No word of the chat stands in the head, and of its timers only when they run. The end of the return note is what the lead wrote for
     its successor. Written only when something changed, since each change goes to the shared database."""
     import atomic_file
@@ -367,8 +400,10 @@ def write_page(info, session, cwd, argv):
     import scheduled_tasks
     import session_rotate as sr
     labels, path = info.get("labels") or {}, page_path(info)
-    note = return_note(sr.transcript(session), cwd)
-    crons = [f"{t.get('cron')}{'' if t.get('recurring') else ' once'}" for t in scheduled_tasks.load(Path(cwd))
+    if codex and any(p.is_symlink() for p in (path, *path.parents)):
+        raise SystemExit("tab_resume: the saved page must not use symlinks")
+    note = codex_note(cwd, info["address"]) if codex else return_note(sr.transcript(session), cwd)
+    crons = [f"{t.get('cron')}{'' if t.get('recurring') else ' once'}" for t in ([] if codex else scheduled_tasks.load(Path(cwd)))
              if t.get("session") == session and t.get("status") == "pending"]
     head = dict(role=labels.get("role"), scope=labels.get("scope") or "project", area=labels.get("area") or "", profile=labels.get("profile") or "",
                 machine=record_sync.me(), address=info["address"].split("/")[-1], chat=session, folder=cwd, command=json.dumps(argv),
@@ -398,12 +433,18 @@ def page_of(address):
     if not leads(info):
         raise SystemExit(f"tab_resume: {address} leads nothing, so it has no page")
     try:
-        session, cwd, argv = chat_of(info)
+        status = info.get("status") or {}
+        agent = info.get("agent") or (status.get("app") if isinstance(status, dict) else "")
+        codex = agent == "codex"
+        if os.environ.get("CODEX_THREAD_ID") and address == os.environ.get("HC_TERMINAL_ID") and agent != "claude-code":
+            if not codex:
+                raise SystemExit("tab_resume: this terminal is not verified as Codex")
+        session, cwd, argv = codex_chat(info) if codex else chat_of(info)
     except subprocess.TimeoutExpired:
         raise SystemExit(f"tab_resume: this machine is too busy to say which chat runs in {address}, try again") from None
     if not session:
         raise SystemExit(f"tab_resume: there is no running chat of Claude Code in {address} that a page could name")
-    print("written" if write_page(info, session, cwd, argv) else "no change")
+    print("written" if write_page(info, session, cwd, argv, codex=codex) else "no change")
     note = head_of(page_path(info).read_text(encoding="utf-8")).get("note")
     if note and (size := Path(note).stat().st_size) > NOTE_MAX:
         print(f"Its return note is {size // 1000} kB, and each change sends all of it to the shared database: keep what is needed to go on today, "

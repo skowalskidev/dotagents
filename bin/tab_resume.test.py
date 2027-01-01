@@ -29,6 +29,149 @@ import session_rotate as sr  # noqa: E402
 import tab_resume as tr  # noqa: E402
 
 
+class CodexPage(unittest.TestCase):
+    """Native files, shared database and terminal discovery are isolated from the real machine."""
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="codex-page-", dir=_own)).resolve()
+        self.sid = "11111111-2222-3333-4444-555555555555"
+        self.native = self.tmp / "native/sessions/2027/01/01" / f"rollout-now-{self.sid}.jsonl"
+        self.native.parent.mkdir(parents=True)
+        self.meta = dict(type="session_meta", payload=dict(id=self.sid, cwd=str(self.tmp), originator="codex-tui", source="cli"))
+        self.save_meta()
+        self.note = self.tmp / ".context/resume-rotate-t1.md"
+        self.note.parent.mkdir()
+        self.note.write_text("Current handover: verify the product queue.\n")
+        self.info = dict(address="t1", state="live", agent="codex", cwd=str(self.tmp),
+                         labels=dict(role="orchestrator", profile="fixture"),
+                         argv=["codex", "--dangerous-flag", "private original prompt"])
+        patch = mock.patch.dict(os.environ, CODEX_HOME=str(self.tmp / "native"), CODEX_THREAD_ID=self.sid,
+                                HC_TERMINAL_ID="t1", AGENT_RESUME_NOTES=str(self.tmp / "pages"), AGENT_DELEGATED_WORKER="")
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(mock.patch.object(Path, "cwd", return_value=self.tmp))
+        self.stack.enter_context(mock.patch.object(sr, "detail", side_effect=lambda a: dict(self.info, address=a)))
+        self.stack.enter_context(mock.patch.object(tr, "chat_of", side_effect=AssertionError("no Claude fallback")))
+        self.stack.enter_context(mock.patch.object(sr, "transcript", side_effect=AssertionError("no Claude transcript")))
+        self.stack.enter_context(mock.patch("record_sync.me", return_value="source-machine"))
+        self.stack.enter_context(mock.patch("scheduled_tasks.load", side_effect=AssertionError("no live timers")))
+        self.stack.enter_context(mock.patch.object(sr, "hc", side_effect=AssertionError("no native fleet changes")))
+
+    def save_meta(self):
+        self.native.write_text(json.dumps(self.meta) + "\n" + json.dumps(dict(private="never read the conversation")))
+
+    def page(self, address="t1"):
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            tr.main(["page", address])
+        return out.getvalue().strip()
+
+    def test_current_private_page_uses_only_native_identity_canonical_command_and_exact_note(self):
+        self.assertEqual(self.page(), "written")
+        page = tr.page_path(self.info)
+        text, head = page.read_text(), tr.head_of(page.read_text())
+        self.assertEqual((head["chat"], head["folder"], head["machine"], head["address"]),
+                         (self.sid, str(self.tmp), "source-machine", "t1"))
+        self.assertEqual(json.loads(head["command"]), [str(Path.home() / ".agents/bin/codex-launch.py"), "resume", self.sid])
+        self.assertEqual(head["note"], str(self.note))
+        self.assertIn("Current handover", text)
+        self.assertNotRegex(text, "private original|dangerous|never read")
+        self.assertEqual(page.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.page(), "no change")
+        self.note.write_text("The next current step.\n")
+        self.assertEqual(self.page(), "written")
+        self.assertNotIn("Current handover", page.read_text())
+
+    def test_sibling_foreign_finished_missing_or_mismatched_identity_never_changes_a_stale_page(self):
+        self.page()
+        page = tr.page_path(self.info)
+        before = page.read_bytes()
+        for address in ("t2", "other/t1"):
+            with self.assertRaises(SystemExit):
+                self.page(address)
+        for env in (dict(CODEX_THREAD_ID=""), dict(CODEX_THREAD_ID="bad/../id"), dict(HC_TERMINAL_ID="t2")):
+            with mock.patch.dict(os.environ, env), self.assertRaises(SystemExit):
+                self.page()
+        self.info["state"] = "finished"
+        with self.assertRaises(SystemExit):
+            self.page()
+        self.info["state"] = "live"
+        for key, value in (("id", "another-thread"), ("cwd", "/other/folder"), ("originator", "codex_exec"),
+                           ("source", "exec"), ("source", {"subagent": "review"})):
+            original = self.meta["payload"][key]
+            self.meta["payload"][key] = value
+            self.save_meta()
+            with self.assertRaises(SystemExit):
+                self.page()
+            self.meta["payload"][key] = original
+        self.native.unlink()
+        with self.assertRaises(SystemExit):
+            self.page()
+        self.assertEqual(page.read_bytes(), before)
+
+    def test_missing_note_and_symlinks_are_refused_without_writing_a_page(self):
+        self.note.unlink()
+        with self.assertRaises(SystemExit):
+            self.page()
+        old = self.tmp / "old.md"
+        old.write_text("stale sibling data")
+        self.note.symlink_to(old)
+        with self.assertRaises(SystemExit):
+            self.page()
+        self.note.unlink()
+        self.note.write_text("current")
+        self.native.unlink()
+        self.native.symlink_to(old)
+        with self.assertRaises(SystemExit):
+            self.page()
+        self.assertFalse(tr.page_path(self.info).exists())
+
+    def test_page_links_duplicate_metadata_and_unknown_native_app_are_refused(self):
+        self.page()
+        page = tr.page_path(self.info)
+        original = page.read_text()
+        outside = self.tmp / "outside.md"
+        outside.write_text("untouched")
+        page.unlink()
+        page.symlink_to(outside)
+        with self.assertRaises(SystemExit):
+            self.page()
+        self.assertEqual(outside.read_text(), "untouched")
+        page.unlink()
+        page.write_text(original)
+        duplicate = self.native.with_name(f"rollout-duplicate-{self.sid}.jsonl")
+        duplicate.write_text(self.native.read_text())
+        with self.assertRaises(SystemExit):
+            self.page()
+        duplicate.unlink()
+        self.info["agent"] = "shell"
+        with self.assertRaises(SystemExit):
+            self.page()
+        self.assertEqual(page.read_text(), original)
+
+    def test_shared_page_is_briefing_data_for_existing_from_page_start_on_a_different_machine(self):
+        import agent_roles as ar
+        self.page()
+        text = tr.page_path(self.info).read_text()
+        saved = dict(id="fixture-note", home="source-machine", body=dict(text=text))
+        explicit = ["/destination/.agents/bin/codex-launch.py"]
+        with mock.patch("record_sync.me", return_value="destination-machine"), \
+                mock.patch("record_sync.ask", return_value=[saved]) as ask, \
+                mock.patch("config_db.login_for", return_value="fake-boundary-login"), \
+                mock.patch.object(ar, "load", return_value={"orchestrator": {}}), \
+                mock.patch.object(ar, "profile_here", return_value=("fixture", "fake-owner")), \
+                mock.patch.object(ar, "start", return_value="t9") as start, \
+                mock.patch.object(tr, "moved") as moved, \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(ar.main(["start", "orchestrator", "--from-page", "--cwd", str(self.tmp),
+                                      "--argv", json.dumps(explicit)]), 0)
+        self.assertIn("home <> 'destination-machine'", ask.call_args.args[2])
+        self.assertEqual(start.call_args.args[4], explicit)
+        self.assertIn(text.rstrip(), start.call_args.args[3])
+        self.assertIn("source-machine", start.call_args.args[3])
+        moved.assert_called_once_with("fixture", saved, "t9")
+
+
 class Report(unittest.TestCase):
     def test_the_frame_holds_command_folder_and_a_digest_over_the_token(self):
         argv = ["env", "CLAUDE_CONFIG_DIR=/home/a/.claude-own", "/home/a/claude-launch.py", "--resume", "id 1"]
@@ -256,7 +399,7 @@ class Return(unittest.TestCase):
         sessions.mkdir(exist_ok=True)
         if chat:
             (sessions / f"{os.getpid()}.json").write_text(json.dumps(dict(sessionId=chat, cwd=str(self.tmp))))
-        info = dict(address="t1", pid=os.getpid(), labels=labels, argv=["/x/claude-launch.py", "--resume", "c1", "do the work"], **more)
+        info = dict(address="t1", pid=os.getpid(), labels=labels, agent="claude-code", argv=["/x/claude-launch.py", "--resume", "c1", "do the work"], **more)
         self.lines(row("user", "his secret wish"), *rows)
         with mock.patch.dict(os.environ, AGENT_CLAUDE_SESSIONS=str(sessions), HC_TERMINAL_ID="t1"), mock.patch.object(sr, "latest", return_value={}), \
                 mock.patch.object(sr, "transcript", return_value=self.chat), mock.patch.object(sr, "detail", side_effect=lambda a: info if a == "t1" else {}), \

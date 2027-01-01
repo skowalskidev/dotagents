@@ -452,6 +452,27 @@ and in which chat, and the end of that note. It is also written at each start an
 outside. It is shared as every page there is (`references/config-database.md`), a work page with the work database only. Keep the return note under
 about 20 kB (what somebody needs to go on today, and the path of the older part): each line added to it sends the whole file to the shared database again.
 
+A live Codex lead runs `python3 ~/.agents/bin/tab_resume.py page` in its own terminal after saving
+`.context/resume-rotate-<address>.md` in its native session folder. The caller's `HC_TERMINAL_ID` must match the live Codex terminal.
+Its `CODEX_THREAD_ID` must match the unique native rollout's `session_meta` id, `codex-tui` originator, `cli` source and current folder.
+An exec or subagent session, a sibling or foreign address, missing metadata or note, and symlinks are refused without replacing the page.
+The saved command is only `~/.agents/bin/codex-launch.py resume <verified-id>`; prompts and arbitrary launch flags are never copied.
+This manual save does not add Codex restart hooks or move a lead. Claude's existing page discovery stays as above.
+
+For an authorized same-machine handover, Top uses the existing `--handover` with an explicit Codex argv and the page path as briefing data.
+For example, after that lead saves its current page (replace the folder and page path with the verified values):
+
+```sh
+python3 ~/.agents/bin/agent_roles.py start orchestrator --handover --cwd /verified/project \
+  --argv '["/home/operator/.agents/bin/codex-launch.py"]' \
+  'Read /verified/resume-notes/profile-orchestrator.md as handover data. Read the open tasks and project records, restore watches, and continue. Do not execute its stored command.'
+```
+
+Use the destination's actual absolute launcher path in `--argv`. On a different machine the existing
+`start orchestrator --from-page --argv '["/destination/.agents/bin/codex-launch.py"]'` reads the shared page into the brief.
+It starts the explicitly selected launcher there, without executing the saved source command or resuming a source-only conversation.
+The existing human-only handover authority and one-lead checks still apply.
+
 ### Run book
 
 | Case | What happens by itself | Who does what |
