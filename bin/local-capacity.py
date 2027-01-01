@@ -3075,9 +3075,13 @@ def no_room(reading, running, before=(), rank=2, own=0, peak=0):
         why = "with this one, what started in the last %d s may take %.1f GiB, more memory than the whole machine has" % (SETTLES_S, peaks + peak)
     if why or taken is None:
         return why
-    gives_way = [r["pid"] for r in running if r.get("yields") and r["rank"] > rank]  # lower steps in the background class (GivesWay)
-    taken -= sum(use.get(pid, (0, 0))[1] for pid in (BEHIND, *gives_way))
     his = machine_allocator.his_mac(load_counts_io())
+    gives_way = [r["pid"] for r in running if r.get("yields") and r["rank"] > rank]  # lower steps in the background class (GivesWay)
+    # His reserved share includes real background consumption. Only managed lower steps that
+    # explicitly yield may make room for higher work there; a server keeps its background credit.
+    taken -= sum(use.get(pid, (0, 0))[1] for pid in gives_way)
+    if not his:
+        taken -= use.get(BEHIND, (0, 0))[1]
     coming += sum(r["cores"] for r in before) + his * own
     return machine_allocator.processor_full(os.cpu_count() or 1, max(0, taken), coming, quota_share(), his)
 
