@@ -2475,7 +2475,8 @@ class SSHTransport(unittest.TestCase):
             'subscription_switch.py': {'target_receipt', 'retry_absent_start', 'write_target_stamp', 'ack_file', 'owner_receipt',
                                        'file_exists', 'cancel_released_orders'},
             'work_queue.py': {'target_inventory'},
-            'worker_launch.py': {'checkout_origin', 'login_problem', 'capture_cleanup_receipt', 'registered_checkout', 'provider_available'}}
+            'worker_launch.py': {'checkout_origin', 'login_problem', 'capture_cleanup_receipt', 'registered_checkout', 'provider_available',
+                                 'where_workers_start'}}   # asked through run_hc, which refuses a resting machine
         silent = {}
         for path in sorted(SOURCE.parent.glob('*.py')):
             if path.name.endswith('.test.py'):
