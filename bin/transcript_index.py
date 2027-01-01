@@ -31,11 +31,13 @@ lines_since(path, when); last_assistant_text(path, joiner); key_dir(path).  CLI:
 from __future__ import annotations
 
 import datetime
+import contextlib
 import fcntl
 import hashlib
 import json
 import os
 import re
+import struct
 import sys
 import time
 from pathlib import Path
@@ -270,6 +272,124 @@ def fold_memory(path: str, init, step):
     for e in entries:
         state = step(state, e, out)
     return state, out
+
+
+def offset_rows(path, name, version, select):
+    """Selected native rows, decoded once. Persist only byte ranges, source marks and boolean scan state.
+
+    select(row, state) must depend only on native event shape, never a privacy verdict. Recovered
+    rows still need every consumer guard. A broken/unwritable sidecar falls back to a streaming scan.
+    A valid unterminated JSON tail is visible now but is never checkpointed before its newline.
+    """
+    pair = struct.Struct("<QQ")
+    emitted = False
+    with open(path, "rb") as source:
+        try:
+            directory = key_dir(path)
+            if any(p.is_symlink() for p in (directory, *directory.parents)):
+                raise OSError("symlink index directory")
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            base = directory / name
+            if any(Path(f"{base}.{suffix}").is_symlink() for suffix in ("lock", "json", "offsets")):
+                raise OSError("symlink index file")
+            lock = os.fdopen(os.open(f"{base}.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), "a")
+            os.fchmod(lock.fileno(), 0o600)
+            with lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    saved = json.loads(read_index_text(Path(f"{base}.json"), 64 * 1024))
+                except (OSError, ValueError, Deferred):
+                    saved = {}
+                if not isinstance(saved, dict):
+                    saved = {}
+                saved_mark = saved.get("mark")
+                if not (isinstance(saved_mark, list) and len(saved_mark) == 4 and type(saved_mark[0]) is int
+                        and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) for value in saved_mark[1:3])
+                        and type(saved_mark[3]) is int and saved_mark[3] >= 0):
+                    saved = {}
+                offset = read_before(source, saved.get("mark"))
+                ranges = Path(f"{base}.offsets")
+                count = saved.get("count", 0)
+                valid = (saved.get("v") == version and offset > 0 and type(count) is int and count >= 0
+                         and ranges.exists() and ranges.stat().st_size >= count * pair.size
+                         and isinstance(saved.get("state"), dict)
+                         and all(type(v) is bool for v in saved["state"].values()))
+                state = dict(saved["state"]) if valid else {}
+                if not valid:
+                    offset, count = 0, 0
+                with os.fdopen(os.open(ranges, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b") as index:
+                    os.fchmod(index.fileno(), 0o600)
+                    digest, previous = hashlib.sha256(), 0
+                    # Validate every saved range before returning any cached row. No transcript-size allocation.
+                    if valid:
+                        for _ in range(count):
+                            block = index.read(pair.size)
+                            start, length = pair.unpack(block)
+                            if start < previous or length == 0 or start + length > offset:
+                                valid = False
+                                break
+                            previous = start + length
+                            digest.update(block)
+                        valid = valid and digest.hexdigest() == saved.get("ranges_digest")
+                    if not valid:
+                        offset, count, state = 0, 0, {}
+                    digest = hashlib.sha256()
+                    index.truncate(count * pair.size)
+                    index.seek(0)
+                    for _ in range(count):
+                        block = index.read(pair.size)
+                        digest.update(block)
+                        start, length = pair.unpack(block)
+                        if start + length > offset:
+                            raise ValueError("invalid native offset")
+                        source.seek(start)
+                        row = json.loads(source.read(length))
+                        if isinstance(row, dict):
+                            emitted = True
+                            yield row
+                    index.seek(0, os.SEEK_END)
+                    source.seek(offset)
+                    while True:
+                        start = source.tell()
+                        line = source.readline()
+                        if not line or not line.endswith(b"\n"):
+                            break
+                        offset = source.tell()
+                        try:
+                            row = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(row, dict) and select(row, state):
+                            block = pair.pack(start, len(line))
+                            index.write(block)
+                            digest.update(block)
+                            count += 1
+                            emitted = True
+                            yield row
+                    index.flush()
+                    with contextlib.suppress(OSError):
+                        atomic_file.write_text(f"{base}.json", json.dumps({"v": version, "mark": mark(source, offset),
+                                               "count": count, "state": state, "ranges_digest": digest.hexdigest()}), mode=0o600)
+                    source.seek(offset)
+                    tail = source.readline()
+                    if tail and not tail.endswith(b"\n"):
+                        with contextlib.suppress(ValueError):
+                            row = json.loads(tail)
+                            if isinstance(row, dict) and select(row, state):
+                                yield row
+                return
+        except (OSError, ValueError, TypeError, struct.error):
+            if emitted:
+                raise  # A partial read must never be followed by duplicate fallback output.
+            # No output has been yielded for ordinary cache creation/validation failures.
+            # Selection and privacy are repeated from the exact same supplied source.
+            source.seek(0)
+            state = {}
+            for line in source:
+                with contextlib.suppress(ValueError):
+                    row = json.loads(line)
+                    if isinstance(row, dict) and select(row, state):
+                        yield row
 
 
 def reverse_lines(path: str, *, max_bytes=None):

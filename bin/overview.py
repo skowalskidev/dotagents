@@ -663,14 +663,35 @@ def conversations(answers, now):
         replies = history.get("replied") or []
         links = history.get("links") or []
         replaced = {r["replaces"]: r["id"] for r in [*(history.get("said") or []), *replies] if r.get("replaces") and r["replaces"] != r["id"]}
+        canonical_ids = {}
         def canonical(ident):
+            if ident in canonical_ids:
+                return canonical_ids[ident]
+            original = ident
             seen_ids = set()
             while ident in replaced and ident not in seen_ids:
                 seen_ids.add(ident)
                 ident = replaced[ident]
+            if ident not in seen_ids:
+                for old in seen_ids:
+                    canonical_ids[old] = ident
+                canonical_ids[original] = ident
             return ident
-        explicit = {canonical(link["answer"]) for link in links}
+        links_by_answer, links_by_question = {}, {}
+        for link in links:
+            answer_id, question_id = canonical(link["answer"]), canonical(link["question"])
+            links_by_answer.setdefault(answer_id, []).append(link["question"])
+            links_by_question.setdefault(question_id, set()).add(answer_id)
+        explicit = set(links_by_answer)
         reply_sources = {r["id"]: r for r in replies}
+        linked_replies = {}
+        questions_by_answer = {}
+        for question_id, answer_ids in links_by_question.items():
+            for answer_id in answer_ids:
+                questions_by_answer.setdefault(answer_id, []).append(question_id)
+        for r in replies:
+            for question_id in questions_by_answer.get(r["id"], []):
+                linked_replies.setdefault(question_id, []).append(r)
         reply_refs = {r["id"]: display_prs(r["words"]) for r in replies}
         by_question = {}
         for reply_ in replies:
@@ -680,7 +701,7 @@ def conversations(answers, now):
             while not source.get("to") and source.get("replaces") in reply_sources and source["id"] not in visited:
                 visited.add(source["id"])
                 source = reply_sources[source["replaces"]]
-            targets = [link["question"] for link in links if canonical(link["answer"]) == reply_["id"]] if reply_["id"] in explicit else [source.get("to")]
+            targets = links_by_answer[reply_["id"]] if reply_["id"] in explicit else [source.get("to")]
             for target in targets:
                 by_question.setdefault(canonical(target), []).append(reply_)
         open_prs = {p["number"] for p in project.get("prs") or []}
@@ -704,7 +725,11 @@ def conversations(answers, now):
                     continue  # A direct answer to another subject cannot answer this question by mentioning its PR.
                 if len(r["words"].strip()) < 400 and number not in target_subjects:
                     continue  # Only delayed fallback has a size floor; short direct/shared human answers remain valid.
-                delayed.setdefault(number, []).append(r)
+                bucket = delayed.setdefault(number, {})
+                session, at = r.get("session"), when(r["at"])
+                previous = bucket.get(session)
+                if previous is None or at > previous[0]:
+                    bucket[session] = at, r
         for said in history.get("said") or []:
             if said["id"] in replaced:
                 continue
@@ -720,15 +745,15 @@ def conversations(answers, now):
             subject_prs = subjects.get(key, set()) | named
             attached = list(by_question.get(key, []))
             # Explicit links remain the lead's correction even when the reply contains no PR number.
-            tied_ids = {canonical(link["answer"]) for link in links if canonical(link["question"]) == key}
-            attached += [r for r in replies if r["id"] in tied_ids]
+            tied_ids = links_by_question.get(key, set())
+            attached += linked_replies.get(key, [])
             told = sorted({(message_time(r["at"]), r["words"].strip()): r for r in attached}.values(), key=lambda r: (when(r["at"]), r.get("id") or ""))
             candidates = [r for r in told if r.get("final", True) and not status_answer(r["words"]) and not r["words"].startswith("[kept on ") and
                           (not subject_prs or not reply_refs[r["id"]] or subject_prs & reply_refs[r["id"]] or r["id"] in tied_ids)]
             latest = next(iter(reversed(candidates)), None)
             if latest is None:
-                fallback = [r for number in subject_prs for r in delayed.get(number, []) if
-                            r.get("session") == said.get("session") and when(r["at"]) > when(said["at"])]
+                fallback = [candidate[1] for number in subject_prs
+                            if (candidate := delayed.get(number, {}).get(said.get("session"))) and candidate[0] > when(said["at"])]
                 latest = max(fallback, key=lambda r: when(r["at"]), default=None)
                 if latest and latest not in told:
                     told.append(latest)
@@ -781,8 +806,8 @@ def verbatim(text):
     return fence + "text\n" + text + "\n" + fence
 
 
-def history_reply(answers, now, page=""):
-    rows, out, grouped = conversations(answers, now), [], {}
+def history_reply(answers, now, page="", *, rows=None):
+    rows, out, grouped = conversations(answers, now) if rows is None else rows, [], {}
     today = now.astimezone(ZONE).date()
     shown = 0
     for row in rows:
@@ -814,7 +839,7 @@ def history_reply(answers, now, page=""):
     return "\n".join(out)
 
 
-def reply(answers, now, page="", away=""):
+def reply(answers, now, page="", away="", *, rows=None):
     """What stands in the chat: what he can answer now, a line that gives all our picks, what he ordered, then the rest, each open one once."""
     out = []
     for answer in answers:
@@ -846,7 +871,7 @@ def reply(answers, now, page="", away=""):
     if page:
         out.append(f"Before and after, pictures, reasons, your words and the answers: [the page]({page})")
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
-    history = history_reply(answers, now, page)
+    history = history_reply(answers, now, page, rows=rows)
     if not any(a.get("prs") for a in answers):
         text = ("Open pull requests could not be verified.\n" if away else "No pull request of yours is open in the database.\n") + text
     return text + "\n" + history + ("\n" if not history else "")
@@ -891,7 +916,7 @@ def article(one, now, with_words=True):
     return "\n".join(out) + "</article>"
 
 
-def page(answers, now):
+def page(answers, now, *, rows=None):
     out = [f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Open pull requests</title><style>{STYLE}</style>",
            f"<h1>Open pull requests, {clock(now, now)}</h1><p>Your words stand here whole when you named the number or a lead tied them to it.</p>"]
     for answer in answers:
@@ -903,7 +928,7 @@ def page(answers, now):
                 out += [f"<h2 id='{name}-{key}'>{title}</h2>", *(article(one, now, with_words=not bool(answer.get('history') or answer.get('hide_history'))) for one in got[key])]
     out.append("<h2 id=history>Complete questions and answers</h2>")
     emitted = {}
-    for row in conversations(answers, now):
+    for row in conversations(answers, now) if rows is None else rows:
         question = row["question"]
         out += [f"<h2 id='question-{html.escape(question['id'], quote=True)}'>Question, {clock(when(question['at']), now)} ({row['state']})</h2>",
                 f"<pre style='white-space:pre-wrap'>{html.escape(question['words'])}</pre>"]
@@ -963,10 +988,12 @@ def local_overlay(answers, cwd, now, *, session=None, path=None):
     if not verified:
         return answers
     # The complete page survives midnight. history_reply alone limits the compact chat to today.
-    said, replies, _, _ = live.read(str(path), 0, replay=True)
+    said, replies, _, _ = live.read(str(path), 0, replay=True, indexed=True)
     display = getattr(said, "display", {})
     if not display:
         return answers
+    import functools
+    @functools.lru_cache(maxsize=512)
     def safe(text):
         return local_display_safe(text, profile)
     copied = copy.deepcopy(answers)
@@ -1016,7 +1043,7 @@ def local_overlay(answers, cwd, now, *, session=None, path=None):
                 first_reply = at
             if not stopped:
                 to = question_at.get(human)
-        if not first or at <= first or not safe(words):
+        if not first or at <= first:
             continue
         final = at in replies.completed
         matching = [r for r in prior_replies.get(message_time(at.isoformat()), []) if
@@ -1024,6 +1051,8 @@ def local_overlay(answers, cwd, now, *, session=None, path=None):
                     re.fullmatch(r"\[kept on [^:\]\n]+: looks like a key or names other work\]", r["words"])]
         # An unknown generic response stays unlinked. Exact PR references may be matched by the display reader later.
         if not to and not display_prs(words) and not matching:
+            continue
+        if not safe(words):
             continue
         own = live.reply_ident(sid, at, words)
         if matching:
@@ -1041,10 +1070,14 @@ def local_display_safe(words, profile):
     """Only verified local display disambiguates the ordinary adjective. Original secret/code checks still run first."""
     import record_sync
     from data_broker import without_sign_in_codes
-    if without_sign_in_codes(words) != words or record_sync.private(json.dumps(words, ensure_ascii=False), None):
+    encoded = json.dumps(words, ensure_ascii=False)
+    if without_sign_in_codes(words) != words:
         return False
     filtering_copy = re.sub(r"\ba personal code\b", "a code", words)
-    return not boundaries.names_other(filtering_copy, profile) and not record_sync.private(json.dumps(filtering_copy, ensure_ascii=False), profile)
+    if filtering_copy == words:
+        return not record_sync.private(encoded, profile) and not boundaries.names_other(words, profile)
+    return (not record_sync.private(encoded, None) and not boundaries.names_other(filtering_copy, profile)
+            and not record_sync.private(json.dumps(filtering_copy, ensure_ascii=False), profile))
 
 
 def show(cwd, now=None):
@@ -1074,8 +1107,9 @@ def show(cwd, now=None):
             raise db.Away(f"no answer and none kept here ({away})")
         return "No pull request of yours is open in the database.\n"
     path = page_file(wanted)
-    atomic_file.write_text(path, page(answers, now), mode=0o600)
-    return reply(answers, now, str(path), away)
+    rows = conversations(answers, now)
+    atomic_file.write_text(path, page(answers, now, rows=rows), mode=0o600)
+    return reply(answers, now, str(path), away, rows=rows)
 
 
 # ------------------------------------------------------------------ what a lead writes

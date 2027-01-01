@@ -124,7 +124,7 @@ def visible_replies(lines, since=0):
     out, seen, last, codex = Replies(), set(), None, {}
     for line in lines:
         try:
-            row = json.loads(line)
+            row = line if isinstance(line, dict) else json.loads(line)
         except ValueError:
             continue
         if not isinstance(row, dict) or row.get("isSidechain") or row.get("isMeta") or not row.get("timestamp"):
@@ -231,23 +231,57 @@ def pasted(path):
     return [json.loads(line) for line in streams.lines("pasted")]
 
 
-def read(path, since, *, replay=False):
+def replay_relevant(row, state):
+    """Offsets for input/boundary/text events only. No recovered text or verdict enters scan state."""
+    kind, native = row.get("type"), row.get("payload") or {}
+    if row.get("isMeta") or row.get("isSidechain"):
+        return False
+    if kind == "user":
+        content = (row.get("message") or {}).get("content")
+        tool = isinstance(content, list) and any(isinstance(p, dict) and p.get("type") == "tool_result" for p in content)
+        first = not state.get("input", False)
+        if not transcript_index.content_text(content).lstrip().startswith(("# AGENTS.md", "<environment_context", "<INSTRUCTIONS")):
+            state["input"] = True
+        return not tool or first
+    if kind == "attachment":
+        return (row.get("attachment") or {}).get("type") == "queued_command"
+    if kind == "assistant":
+        message = row.get("message") or {}
+        return bool(transcript_index.content_text(message.get("content"))) or message.get("stop_reason") == "end_turn"
+    if kind == "response_item":
+        return native.get("type") == "message" and (native.get("role") == "user" or
+            native.get("role") == "assistant" and native.get("channel") != "analysis")
+    return kind == "event_msg" and native.get("type") in ("user_message", "agent_message", "task_complete")
+
+
+def read(path, since, *, replay=False, indexed=False):
     """(his messages since then, the last replies, from when on the replies are whole, the times of the messages that are pasted text or a line of ours)."""
     import ask_audit
     import human_record
     import obligations
     worker = Path(path).stem in ask_audit.worker_chats()  # a launcher's chat opens with an agent's brief
     if replay:
-        # Stream the supplied history only: no indices, sibling chats or uploads.
+        # Indexing is opt-in only after the caller verifies this exact local session/project.
         display, began = {}, False
-        with Path(path).open(encoding="utf-8") as lines:
-            for line in lines:
-                with contextlib.suppress(ValueError, TypeError):
-                    row = json.loads(line)
+        with contextlib.ExitStack() as stack:
+            lines = (transcript_index.offset_rows(path, "overview-replay", "1", replay_relevant) if indexed else
+                     stack.enter_context(Path(path).open(encoding="utf-8")))
+            def rows():
+                for line in lines:
+                    with contextlib.suppress(ValueError, TypeError):
+                        row = line if isinstance(line, dict) else json.loads(line)
+                        if isinstance(row, dict):
+                            yield row
+            def displayed():
+                nonlocal began
+                for row in rows():
+                    yield row
                     native = row.get("payload") or {}
                     input_row = row.get("type") == "user" or (
                         row.get("type") == "attachment" and typed_messages.typed_queued(row.get("attachment") or {})) or (
                         row.get("type") == "response_item" and native.get("type") == "message" and native.get("role") == "user")
+                    if not input_row:
+                        continue
                     native_text = (ask_audit.text_of((row.get("attachment") or {}).get("prompt") or (row.get("message") or {}).get("content"))
                                    if row.get("type") != "response_item" else "\n".join(
                                        p.get("text", "") for p in native.get("content") or [] if isinstance(p, dict) and p.get("type") == "input_text"))
@@ -260,8 +294,12 @@ def read(path, since, *, replay=False):
                         at = overview.when(row["timestamp"])
                         if at.timestamp() >= since and (words := display_words(row)):
                             display[at] = words
-        with Path(path).open(encoding="utf-8") as lines:
-            replies = visible_replies(lines, since)
+            try:
+                replies = visible_replies(displayed(), since)
+            except (OSError, ValueError, TypeError):
+                if not indexed:
+                    raise
+                return read(path, since, replay=True)  # Discard the partial in-memory result and replay the source.
         # Replay is presentation-only and cannot be used to manufacture original order facts.
         return Said([(at, "") for at in sorted(display)], display), replies, min(display, default=None), set(display)
     said = [(stamp, text) for text, stamp in human_record._typed_stamped(path) if stamp]

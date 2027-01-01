@@ -206,6 +206,98 @@ class Collector(unittest.TestCase):
             self.assertTrue(all(live.overview.when(call.args[0]["timestamp"]).timestamp() >= (BASE + dt.timedelta(seconds=3)).timestamp()
                                 for call in guarded.call_args_list))
 
+    def snapshot(self, path, indexed):
+        said, replies, whole, dictated = live.read(path, 0, replay=True, indexed=indexed)
+        return (list(said), said.display, list(replies), replies.boundaries, replies.completed, whole, dictated)
+
+    def test_offset_replay_equals_full_after_append_partial_tail_and_replacement(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(live.transcript_index, "HOME", ""):
+            path = Path(folder) / "synthetic.jsonl"
+            rows = [user(0, "# AGENTS.md context"), user(1, "[Image #1]\n<pasted_content>literal question?</pasted_content>"),
+                    assistant(2, "progress"), user(3, "peer", origin={"kind": "peer"}), assistant(4, "final", True),
+                    codex(5, "event_msg", type="user_message", message="boundary"),
+                    codex(6, "response_item", type="message", role="assistant", channel="commentary", content=[{"type": "output_text", "text": "Codex answer"}]),
+                    codex(7, "event_msg", type="task_complete", last_agent_message="Codex answer")]
+            path.write_text("\n".join(map(json.dumps, rows)) + "\n")
+            for _ in range(2):
+                self.assertEqual(self.snapshot(path, True), self.snapshot(path, False))
+            tail = json.dumps(user(8, "append question?"))
+            with path.open("a") as out:
+                out.write(tail[:20])
+            self.assertEqual(self.snapshot(path, True), self.snapshot(path, False))
+            with path.open("a") as out:
+                out.write(tail[20:])  # Valid JSON without a newline remains visible, without checkpointing it.
+            self.assertEqual(self.snapshot(path, True), self.snapshot(path, False))
+            with path.open("a") as out:
+                out.write("\n" + json.dumps(assistant(9, "append answer", True)) + "\n")
+            self.assertEqual(self.snapshot(path, True), self.snapshot(path, False))
+            path.write_text(json.dumps(user(1, "replacement?")) + "\n" + json.dumps(assistant(2, "new", True)) + "\n")
+            self.assertEqual(self.snapshot(path, True), self.snapshot(path, False))
+            replacement = Path(folder) / "replacement.jsonl"
+            replacement.write_text(json.dumps(user(1, "new inode?")) + "\n")
+            replacement.replace(path)
+            self.assertEqual(self.snapshot(path, True), self.snapshot(path, False))
+
+    def test_offset_cache_contains_no_text_and_warm_replay_rechecks_guards(self):
+        import stat
+        with tempfile.TemporaryDirectory() as folder, patch.object(live.transcript_index, "HOME", ""):
+            path = Path(folder) / "synthetic.jsonl"
+            private = "PRIVATE_NATIVE_TEXT_" + "a" * 200
+            tool = "PRIVATE_TOOL_DATA_" + "b" * 200
+            rows = [user(1, private), assistant(2, "actual answer", True),
+                    user(3, [{"type": "tool_result", "content": tool}])]
+            path.write_text("\n".join(map(json.dumps, rows)) + "\n")
+            self.assertEqual(self.snapshot(path, True), self.snapshot(path, False))
+            sidecars = list(live.transcript_index.key_dir(path).iterdir())
+            self.assertTrue(sidecars)
+            for cache in sidecars:
+                data = cache.read_bytes()
+                for text in (private, tool, "actual answer"):
+                    self.assertNotIn(text.encode(), data)
+                self.assertEqual(stat.S_IMODE(cache.stat().st_mode), 0o600)
+            with patch.object(live, "display_words", return_value=""):
+                self.assertEqual(self.snapshot(path, True)[1], {})
+
+    def test_malformed_offsets_cache_unavailable_and_symlinks_fall_back(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(live.transcript_index, "HOME", ""):
+            path = Path(folder) / "synthetic.jsonl"
+            path.write_text("\n".join(map(json.dumps, [user(1, "question?"), assistant(2, "answer", True)])) + "\n")
+            expected = self.snapshot(path, False)
+            self.snapshot(path, True)
+            base = live.transcript_index.key_dir(path) / "overview-replay"
+            Path(str(base) + ".json").write_text("[]")
+            self.assertEqual(self.snapshot(path, True), expected)
+            offsets = Path(str(base) + ".offsets")
+            data = offsets.read_bytes()
+            offsets.write_bytes(data[:16] + b"\xff" * 16)
+            self.assertEqual(self.snapshot(path, True), expected)
+            with patch.object(live.transcript_index.atomic_file, "write_text", side_effect=OSError("unwritable")):
+                with path.open("a") as out:
+                    out.write(json.dumps(assistant(3, "appended", True)) + "\n")
+                self.assertEqual(self.snapshot(path, True), self.snapshot(path, False))
+            target = Path(folder) / "unrelated"
+            target.write_bytes(b"untouched")
+            target.chmod(0o644)
+            offsets.unlink()
+            offsets.symlink_to(target)
+            self.assertEqual(self.snapshot(path, True), self.snapshot(path, False))
+            self.assertEqual(target.read_bytes(), b"untouched")
+            self.assertEqual(target.stat().st_mode & 0o777, 0o644)
+            with patch.object(live.transcript_index, "key_dir", return_value=target / "impossible"):
+                self.assertEqual(self.snapshot(path, True), self.snapshot(path, False))
+
+    def test_worker_context_first_brief_and_queued_commands_match_indexed_replay(self):
+        import ask_audit
+        with tempfile.TemporaryDirectory() as folder, patch.object(live.transcript_index, "HOME", ""):
+            path = Path(folder) / "synthetic-worker.jsonl"
+            rows = [user(0, "# AGENTS.md context"), user(1, "first brief"),
+                    {"type": "attachment", "timestamp": stamp(2), "attachment": {"type": "queued_command", "origin": {"kind": "human"},
+                     "prompt": "<command-name>/sk:status</command-name>"}}, assistant(3, "status answer", True)]
+            path.write_text("\n".join(map(json.dumps, rows)) + "\n")
+            with patch.object(ask_audit, "worker_chats", return_value={path.stem}):
+                self.assertEqual(self.snapshot(path, True), self.snapshot(path, False))
+                self.assertEqual(self.snapshot(path, True), self.snapshot(path, False))
+
 
 if __name__ == "__main__":
     unittest.main()

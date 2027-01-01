@@ -940,7 +940,7 @@ class VerbatimHistory(unittest.TestCase):
                 midnight = NOW + dt.timedelta(hours=3)
                 after = ov.local_overlay([original], home, midnight, session=sid, path=path)
             self.assertEqual([call.args[1] for call in read.call_args_list], [0, 0])
-            self.assertTrue(all(call.kwargs == {"replay": True} for call in read.call_args_list))
+            self.assertTrue(all(call.kwargs == {"replay": True, "indexed": True} for call in read.call_args_list))
             for snapshot in (before, after):
                 conversations = ov.conversations(snapshot, midnight)
                 self.assertEqual({r["question"]["words"] for r in conversations}, {question, queued})
@@ -953,7 +953,39 @@ class VerbatimHistory(unittest.TestCase):
             self.assertNotIn(question, ov.reply(after, midnight))
             self.assertNotIn(recovered, ov.reply(after, midnight))
             self.assertEqual(original["history"]["replied"][0]["id"], "withheld")
-            self.assertEqual(list(Path(home).iterdir()), [path])
+            for cache in (p for p in Path(home).rglob("*") if p.is_file() and p != path):
+                for text in (question, recovered, queued, final):
+                    self.assertNotIn(text.encode(), cache.read_bytes())
+
+    def test_conversation_results_can_be_reused_byte_identically_for_page_and_print(self):
+        row = answer([])
+        row["history"] = {"said": [said("q", -10, "Question?", [1])],
+                          "replied": [{"id": "r", "at": at(-5), "session": "s", "to": "q", "words": "Answer.", "final": True}],
+                          "links": [{"question": "q", "answer": "r"}]}
+        rows = ov.conversations([row], NOW)
+        expected_page, expected_print = ov.page([row], NOW), ov.reply([row], NOW)
+        with mock.patch.object(ov, "conversations", side_effect=AssertionError("computed twice")):
+            self.assertEqual(expected_page.encode(), ov.page([row], NOW, rows=rows).encode())
+            self.assertEqual(expected_print.encode(), ov.reply([row], NOW, rows=rows).encode())
+
+    def test_link_index_preserves_reply_collision_order(self):
+        row = answer([])
+        row["history"] = {"said": [said("q", -10, "Question?")],
+                          "replied": [{"id": ident, "at": at(-5), "session": "s", "words": "Same answer.", "final": final}
+                                      for ident, final in (("r1", True), ("r2", False))],
+                          "links": [{"question": "q", "answer": "r2"}, {"question": "q", "answer": "r1"}]}
+        conversation = ov.conversations([row], NOW)[0]
+        self.assertEqual([r["id"] for r in conversation["answers"]], ["r2"])
+        self.assertIsNone(conversation["latest_answer"])
+
+    def test_local_privacy_checks_once_for_identical_text_and_twice_for_filtered_copy(self):
+        with mock.patch("record_sync.private", return_value=False) as private, mock.patch.object(ov.boundaries, "names_other", return_value=False):
+            self.assertTrue(ov.local_display_safe("A simple answer.", "own"))
+            self.assertEqual(private.call_count, 1)
+            self.assertEqual(private.call_args.args, (json.dumps("A simple answer."), "own"))
+            private.reset_mock()
+            self.assertTrue(ov.local_display_safe("Use a personal code here.", "own"))
+            self.assertEqual(private.call_count, 2)
 
     def test_local_linear_windows_keep_peer_cutoffs_and_filtered_human_boundaries(self):
         import overview_live as live
