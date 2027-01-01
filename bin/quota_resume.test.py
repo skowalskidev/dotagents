@@ -728,7 +728,7 @@ def test_his_typed_limit_holds_for_one_plan_until_its_week_resets():
             check(said('50', '--words', 'only use to 50') == 2, 'words he never typed change nothing')
         with at(T0), patch.object(human_record, 'typed_message', side_effect=lambda words, hours: words):
             qr.record_reading('', {'seven_day': dict(pct=20, resets_at=week)}, 'usage-command', sure=True)
-            check(said('99', '--words', 'go to 99') == 2, 'the credit guard stays above his limit')
+            check(said('99', '--words', 'go to 99') == 2, 'without explicit extra usage OFF, Claude 99 is refused')
             check(said('97', '--words', 'you can go to 96') == 2, 'his words name another number')
             check(said('50', '--hours', '200', '--words', 'only use to 50') == 2, 'an occasion is a week at most')
             check(stops() == [95, 95, 95, 95], 'nothing was set yet: %s' % stops())
@@ -738,6 +738,86 @@ def test_his_typed_limit_holds_for_one_plan_until_its_week_resets():
             check(stops()[:3] == [95, 95, 95], 'it ends when the week of that plan resets: %s' % stops())
         with at(T0 + 7 * 86400 + 1):
             check(stops() == [95] * 4, 'with no known reset it ends after a week')
+
+
+def test_claude_can_reach_100_only_with_fresh_exact_extra_usage_off():
+    """Synthetic native metadata only. Codex keeps its 98 ceiling and credit guard."""
+    import copy
+    import human_record
+    import quota_resume as qr
+    import subscription_balance
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        login = root / 'login.json'
+        key = dict(account='you@shop.test', organization='org-a')
+        (root / 'subs.json').write_text(json.dumps({'subscriptions': [dict(provider='anthropic', **key)]}))
+        good = {'oauthAccount': {'emailAddress': key['account'], 'organizationUuid': key['organization'],
+                                'accountUuid': 'account-a', 'hasExtraUsageEnabled': False},
+                'cachedUsageUtilization': {'accountUuid': 'account-a', 'fetchedAtMs': T0 * 1000,
+                                          'utilization': {'extra_usage': {'is_enabled': False, 'user_disabled': True}}}}
+        env = dict(AGENT_HOME=folder, QUOTA_NOW=str(T0), CLAUDE_CONFIG_DIR='', QUOTA_LOGIN_FILE=str(login),
+                   AGENT_SUBSCRIPTIONS_FILE=str(root / 'subs.json'), AGENT_IDENTITY_FILE=str(root / 'none.json'))
+        def save(data):
+            login.write_text(json.dumps(data))
+        def said(pct=100, words='go to 100 i already told you', runtime='claude'):
+            selector = ['--account', key['account'], '--organization', key['organization']] if runtime == 'claude' else []
+            return qr.main(['stop-at', str(pct), '--runtime', runtime, '--hours', '1', '--words', words, *selector])
+        with patch.dict(os.environ, env), patch.object(human_record, 'typed_message', return_value='native words') as typed, \
+                patch.object(subscription_balance, 'week_end', return_value=RESET):
+            save(good)
+            check(qr.threshold('claude') == 95, 'explicit OFF alone changes no default')
+            check(said() == 0 and qr.threshold('claude') == 100, 'his native 100 applies to this exact Claude plan')
+            meter = lambda pct: {'five_hour': dict(pct=pct, resets_at=RESET)}
+            check(qr.soft_stop('claude', meter(99.9), model='opus') is None, '99.x may start under his 100 stop')
+            check(qr.soft_stop('claude', meter(100), model='opus') is not None, '100 still stops')
+            for other in (dict(key, account='other@shop.test'), dict(key, organization='org-b'), dict(key, organization='')):
+                check(qr.threshold('claude', plan=other) == 95, 'another or unknown plan borrows no higher stop')
+            variants = [None, [], {}, {'oauthAccount': []}]
+            for path, value in ((('oauthAccount', 'hasExtraUsageEnabled'), True),
+                                (('oauthAccount', 'hasExtraUsageEnabled'), None),
+                                (('oauthAccount', 'organizationUuid'), 'org-b'),
+                                (('oauthAccount', 'emailAddress'), 'other@shop.test'),
+                                (('oauthAccount', 'accountUuid'), ''),
+                                (('cachedUsageUtilization', 'accountUuid'), 'other-account'),
+                                (('cachedUsageUtilization', 'fetchedAtMs'), (T0 - qr.EXTRA_USAGE_MAX_AGE - 1) * 1000),
+                                (('cachedUsageUtilization', 'fetchedAtMs'), (T0 + 1) * 1000),
+                                (('cachedUsageUtilization', 'fetchedAtMs'), 'now'),
+                                (('cachedUsageUtilization', 'utilization'), []),
+                                (('cachedUsageUtilization', 'utilization', 'extra_usage', 'is_enabled'), True),
+                                (('cachedUsageUtilization', 'utilization', 'extra_usage', 'is_enabled'), None),
+                                (('cachedUsageUtilization', 'utilization', 'extra_usage', 'user_disabled'), False)):
+                broken = copy.deepcopy(good)
+                node = broken
+                for part in path[:-1]:
+                    node = node[part]
+                node[path[-1]] = value
+                variants.append(broken)
+            for data in variants:
+                save(data)
+                check(qr.threshold('claude', plan=key) == 95 and said() == 2,
+                      'missing, on, conflicting, stale or wrong-login metadata fails closed at use and write')
+            save(good)
+            for pct, words, runtime in ((99, 'go to 100', 'claude'), (100.1, 'go to 100.1', 'claude'),
+                                        (100, 'go to 100.5', 'claude'), (100, 'go to 100', 'codex'),
+                                        (99, 'go to 99', 'codex')):
+                check(said(pct, words, runtime) == 2, 'different number, above 100 and Codex higher stops are refused')
+            typed.return_value = None
+            check(said() == 2, 'no native word grants no stop')
+            typed.return_value = 'native words'
+            check(said(98.5, 'go to 98.5') == 0 and qr.threshold('claude') == 98.5, 'fractional higher stops retain their exact number')
+            check(said(50, 'only use to 50') == 0 and qr.threshold('claude') == 50, 'lower typed stops remain supported')
+            check(said() == 0, 'restore synthetic occasion')
+            with patch.dict(os.environ, QUOTA_NOW=str(RESET)):
+                check(qr.threshold('claude') == 95, 'the higher occasion expires')
+            for broken in (dict(runtime='codex', **key, pct=100, until=RESET, words='go to 100'),
+                           dict(runtime='claude', **key, pct='100', until=RESET, words='go to 100'),
+                           dict(runtime='claude', **key, pct=100, until=float('inf'), words='go to 100'),
+                           dict(runtime='claude', **key, pct=float('nan'), until=RESET, words='go to 100'),
+                           dict(runtime='claude', **key, pct=101, until=RESET, words='go to 101')):
+                qr.write_json(qr.state() / 'stop-at.json', [broken])
+                check(qr.threshold('claude') == 95 and qr.threshold('codex') == 95, 'malformed or Codex rows cannot grant 100')
+            check(qr.CREDIT_GUARD == 98, 'the Codex credit guard is unchanged')
 
 
 def test_the_stop_names_the_number_of_the_plan_it_speaks_of():
@@ -1363,6 +1443,7 @@ def test_a_meter_reading_leaves_no_chat_behind():
 
 
 def main():
+    test_claude_can_reach_100_only_with_fresh_exact_extra_usage_off()
     test_a_late_claude_meter_cannot_reenter_through_its_cache()
     test_a_meter_reading_leaves_no_chat_behind()
     every_limit_of_an_account()

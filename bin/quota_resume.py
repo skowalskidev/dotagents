@@ -275,6 +275,32 @@ def reading_file(folder: str) -> Path:
 # (30 Dec 2026: a new plan got an older one's lower number and took no work); what is left pays for saving the work.
 STOP_PCT = 95.0
 OCCASION_S = 7 * 86400   # an order for an occasion counts this long at most: his plans' weeks are over by then
+EXTRA_USAGE_MAX_AGE = 30 * 60   # same freshness window as the on-demand meter refresh
+
+
+def claude_extra_usage_off(plan: dict, folder: str | None = None) -> bool:
+    """Only explicit, fresh OFF metadata for the signed-in exact plan permits a stop above 98. No credentials."""
+    folder = login_folder() if folder is None else folder
+    path = Path(folder) / '.claude.json' if folder else Path(os.environ.get('QUOTA_LOGIN_FILE') or Path.home() / '.claude.json')
+    data = read_json(path, {})
+    if not isinstance(data, dict):
+        return False
+    account, cache = data.get('oauthAccount'), data.get('cachedUsageUtilization')
+    if not isinstance(account, dict) or not isinstance(cache, dict):
+        return False
+    key = login_fields(account)
+    if not all(plan.get(k) and plan.get(k) == key.get(k) for k in ('account', 'organization')):
+        return False
+    uuid = account.get('accountUuid')
+    if not isinstance(uuid, str) or not uuid.strip() or cache.get('accountUuid') != uuid:
+        return False
+    fetched = cache.get('fetchedAtMs')
+    if type(fetched) not in (int, float) or not 0 <= now() - fetched / 1000 <= EXTRA_USAGE_MAX_AGE:
+        return False
+    utilization = cache.get('utilization')
+    extra = utilization.get('extra_usage') if isinstance(utilization, dict) else None
+    return (account.get('hasExtraUsageEnabled') is False and isinstance(extra, dict)
+            and extra.get('is_enabled') is False and extra.get('user_disabled') is True)
 
 
 def plan_key(runtime: str, folder: str | None = None) -> dict:
@@ -289,10 +315,10 @@ def plan_key(runtime: str, folder: str | None = None) -> dict:
 def said_stops() -> list:
     """The limits Simon typed for one plan each (`stop-at`) whose time is not over."""
     rows = read_json(state() / 'stop-at.json', [])
-    number = lambda value: type(value) in (int, float)  # noqa: E731
+    number = lambda value: type(value) in (int, float) and -float('inf') < value < float('inf')  # noqa: E731
     return [r for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict) and number(r.get('until')) and number(r.get('pct'))
             and all(isinstance(r.get(k), str) for k in ('runtime', 'account', 'organization', 'words'))
-            and r['until'] > now() and 0 < r['pct'] <= CREDIT_GUARD]   # a broken row is no limit of his: STOP_PCT holds
+            and r['until'] > now() and 0 < r['pct'] <= (100 if r['runtime'] == 'claude' else CREDIT_GUARD)]
 
 
 def threshold(runtime: str = 'claude', folder: str | None = None, plan: dict | None = None) -> float:
@@ -300,17 +326,21 @@ def threshold(runtime: str = 'claude', folder: str | None = None, plan: dict | N
     for row in said_stops():
         key = plan_key(runtime, folder) if plan is None else plan
         if row['runtime'] == runtime and row['account'] == key.get('account', '') and not organization_conflict(row, key):
+            if row['pct'] > CREDIT_GUARD and not (row['organization'] == key.get('organization')
+                    and claude_extra_usage_off(key, folder)):
+                continue
             return float(row['pct'])
     return STOP_PCT
 
 
 def cmd_stop_at(args) -> int:
-    """His typed limit for ONE plan, until its week resets or his time, at most OCCASION_S away; the credit guard stays above it."""
-    if not (0 < args.pct <= CREDIT_GUARD and 0 < (args.hours or 1) * 3600 <= OCCASION_S and args.words.strip()):
-        print('stop-at: a limit up to %d, at most %d hours and his words are needed' % (CREDIT_GUARD, OCCASION_S // 3600), file=sys.stderr)
+    """His typed limit for ONE plan and occasion. Above 98 requires Claude's explicit extra-usage OFF metadata."""
+    runtime = runtime_of(args.runtime)
+    ceiling = 100 if runtime == 'claude' else CREDIT_GUARD
+    if not (0 < args.pct <= ceiling and 0 < (args.hours or 1) * 3600 <= OCCASION_S and args.words.strip()):
+        print('stop-at: a limit up to %d, at most %d hours and his words are needed' % (ceiling, OCCASION_S // 3600), file=sys.stderr)
         return 2
     import human_record, subscription_balance  # noqa: E401, PLC0415
-    runtime = runtime_of(args.runtime)
     try:
         plan = login_fields(wanted_login(args.account, args.organization or '')) if args.account else plan_key(runtime)
     except ValueError as exc:
@@ -321,6 +351,9 @@ def cmd_stop_at(args) -> int:
         return 2
     if not re.search(r'(?<![\d.])%g(?![\d.]*\d)' % args.pct, args.words) or not human_record.typed_message(args.words, hours=24):
         print('stop-at: refused, he typed no message with these words and %g in the last 24 hours' % args.pct, file=sys.stderr)
+        return 2
+    if args.pct > CREDIT_GUARD and not claude_extra_usage_off(plan):
+        print('stop-at: above 98 requires fresh explicit extra usage OFF for the exact signed-in Claude account and organization', file=sys.stderr)
         return 2
     until = min(now() + OCCASION_S, now() + args.hours * 3600 if args.hours else subscription_balance.week_end(runtime, plan) or float('inf'))
     row = {'runtime': runtime, 'account': plan['account'], 'organization': plan['organization'], 'pct': args.pct, 'at': int(now()),
