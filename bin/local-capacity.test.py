@@ -4393,6 +4393,30 @@ class RoomTests(unittest.TestCase):
             with mock.patch.object(gate.Path, "read_text", side_effect=OSError):
                 self.assertEqual(QUOTA_SHARE(), 1.0)
 
+    def test_background_cpu_counts_toward_his_share_before_a_normal_or_low_start(self):
+        with mock.patch.object(gate, "used_by", return_value={gate.BEHIND: (0, 2.0)}):
+            for level in ("normal", "low"):
+                step = self.ask("checks " + level, 1, 1, level)
+                self.assertFalse(self.starts(step, 5.2), "real background use must not turn a full Mac into a free one")
+                self.assertIn("5.2 of 8.0 cores are in use", self.said)
+                self.assertTrue(self.starts(step, 3.7), "it starts when measured use plus its reservation fits")
+                gate.leave_room(step)
+
+    def test_managed_lower_handoff_keeps_unmanaged_background_and_foreground_cpu_counted(self):
+        lower = {"pid": 123, "rank": gate.ROOM_RANK["low"], "yields": True, "since": 0}
+        with mock.patch.object(gate, "used_by", return_value={gate.BEHIND: (0, 2), 123: (1, 4)}):
+            self.assertIsNone(gate.no_room(({}, 7), [lower], rank=2, own=1), "the managed lower step still yields")
+            self.assertIsNotNone(gate.no_room(({}, 8), [lower], rank=2, own=1), "the remaining real consumption still fills his share")
+            self.assertIsNotNone(gate.no_room(({}, 7), [lower], rank=3, own=1), "equal priority gives no credit")
+            self.assertIsNotNone(gate.no_room(({}, 7), [dict(lower, yields=False)], rank=2, own=1), "foreground lower work has not yielded")
+
+    def test_background_cpu_does_not_hold_live_or_high_steps(self):
+        with mock.patch.object(gate, "used_by", return_value={gate.BEHIND: (0, 7)}):
+            for level in ("live", "high"):
+                step = self.ask("urgent " + level, 1, 1, level)
+                self.assertTrue(self.starts(step, 8, **self.CHOKED))
+                gate.leave_room(step)
+
     def test_what_gives_way_is_counted_apart_from_the_steps(self):
         listed = "\n".join(("10 1 1048576 100.0 31 10", "11 10 1048576 50.0 12 19", "20 1 1024 70.0 12 19", "21 1 1024 30.0 4 0", "22 1 1024 90.0 31 0", "23 2 0 0.0 139 -"))
         with mock.patch.object(gate, "capacity_probe", return_value=mock.Mock(stdout=listed)), mock.patch.object(gate, "cores_now", return_value={}):

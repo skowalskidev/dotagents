@@ -260,7 +260,8 @@ with under 10 GiB free, since swap grows into it. DON'T add one for load, the nu
 DO let every step ask for room first (`take_room`): he throws in any number of tasks and no machine chokes (Simon, 31 Dec 2026: "you
 know not to do all of them at once and get choked up"). The processor decides (`no_room`): a step starts while less than 90 % of it is in use on a
 machine for agents, and with the step's own need under 60 % on the Mac he works at (the orchestrator's, `his_mac`), so he can work there
-(`machine_allocator.processor_full`; a CPUQuota makes the machine that much smaller). Our checks at nice 19 give way, so they don't count.
+(`machine_allocator.processor_full`; a CPUQuota makes the machine that much smaller). Background consumption counts toward his Mac's share;
+only managed lower steps that explicitly yield give their cores back to higher work. Servers keep the credit for our checks at nice 19.
 What a step takes shows only later (three heavy starts within seconds took the Mac to load 718), so for 30 seconds after its start (`SETTLES_S`)
 what it will still take of the cores counts too, and the learned peaks of steps that start together must fit into the whole machine's memory. What it needs is measured: what nine
 in ten past runs of the very same command in that repository stayed under (`finish_time.need`), a careful first figure before three runs.
@@ -281,8 +282,10 @@ it keeps its place. Lack of memory (not of cores) parks idle chats (`session_par
 one. Reserving before the start is what Kubernetes, Slurm and Bazel do
 ([requests](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/),
 [system-reserved](https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/)). TEST: `local-capacity.test.py RoomTests`.
-Our own upkeep (clean-up, repairs, learning) waits while his share is short, an hour at most and before it takes the machine's cleanup turn, and then runs in the background class
-(`host_platform.step_aside`). TEST: `local-capacity.test.py MachineSaysNoTests` (the fix for one simulator
+Our own upkeep through `host_platform.step_aside` (clean-up and learning) waits on memory pressure or a full CPU share on his Mac, within its existing wait budget,
+before taking the cleanup turn, then runs in the background class. It reuses a raw local CPU reading at most 30 seconds old; only a pass allowed to wait
+takes a new bounded sample. A zero-wait pass never starts a CPU probe. Recovery that parks agents bypasses this wait.
+TEST: `host_platform.test.py HostPlatformTests`, `local-capacity.test.py RoomTests` (the fix for one simulator
 kept off all night at swap 91% and level warn, 2026-12-29, and for work that waited behind our own lines while the machine had
 room, 2026-12-30). `jobs` gives a build on a dedicated machine (`machine_allocator.py profile --name <n> --dedicated on`) all its cores.
 DO make room for work that goes first instead of refusing it (his order, 31 Dec 2026: "Instead of denying stuff. Make room for it [...] it

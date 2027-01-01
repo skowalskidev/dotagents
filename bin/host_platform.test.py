@@ -82,12 +82,67 @@ class HostPlatformTests(unittest.TestCase):
         for short_for, seconds, waited, free in ((0, 60, 0, True), (50, 60, 60, True), (999, 60, 60, False), (999, 0, 0, False)):
             clock[0] = 0.0
             with patch.object(hp.platform, 'system', return_value='Darwin'), patch.dict(os.environ, AGENT_STEP_ASIDE=''), \
+                    patch.object(machine_allocator, 'his_mac', return_value=True), patch.object(hp, 'upkeep_idle_percent', return_value=100), \
                     patch.object(machine_allocator, 'share_short', side_effect=lambda: 'short' if clock[0] < short_for else None), \
                     patch('time.monotonic', side_effect=lambda: clock[0]), patch('time.sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
                     patch.object(hp.os, 'setpriority') as background, patch.object(hp.subprocess, 'run') as child, contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual((hp.step_aside('clean-up', seconds), clock[0]), (free, waited))
             background.assert_called_once()
             child.assert_not_called()  # a child would go on waiting after its caller was ended
+
+    def test_optional_upkeep_waits_for_real_cpu_even_when_memory_is_fine(self):
+        import host_platform as hp, machine_allocator
+        clock = [0.0]
+        for busy_for, seconds, waited, free in ((50, 60, 60, True), (999, 60, 60, False), (999, 0, 0, False)):
+            clock[0] = 0.0
+            with patch.object(hp.platform, 'system', return_value='Darwin'), patch.dict(os.environ, AGENT_STEP_ASIDE=''), \
+                    patch.object(machine_allocator, 'his_mac', return_value=True), patch.object(machine_allocator, 'share_short', return_value=None), \
+                    patch.object(hp.os, 'cpu_count', return_value=8), \
+                    patch.object(hp, 'upkeep_idle_percent', side_effect=lambda **kw: 40 if clock[0] < busy_for else 80) as cpu, \
+                    patch.object(hp.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    patch.object(hp.time, 'sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                    patch.object(hp, 'background') as background, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual((hp.step_aside('clean-up', seconds), clock[0]), (free, waited))
+            self.assertEqual(cpu.call_count, 3 if seconds else 1, 'one sample per existing recheck, no new waiter')
+            self.assertEqual([call.kwargs['sample'] for call in cpu.call_args_list], [True, True, False] if seconds else [False],
+                             'the final recheck cannot launch a sample beyond the wait budget')
+            background.assert_called_once_with(0)
+
+    def test_optional_upkeep_cpu_probe_is_only_on_the_coordinating_mac(self):
+        import host_platform as hp, machine_allocator
+        for system, his, override in (('Linux', True, ''), ('Darwin', False, ''), ('Darwin', True, 'off')):
+            with patch.object(hp.platform, 'system', return_value=system), patch.dict(os.environ, AGENT_STEP_ASIDE=override), \
+                    patch.object(machine_allocator, 'his_mac', return_value=his), patch.object(machine_allocator, 'share_short', return_value=None), \
+                    patch.object(hp, 'upkeep_idle_percent') as cpu, patch.object(hp, 'background'):
+                self.assertTrue(hp.step_aside('learning', 0))
+            cpu.assert_not_called()
+
+    def test_unavailable_optional_upkeep_cpu_reading_adds_no_wait(self):
+        import host_platform as hp, machine_allocator
+        for failure in (OSError('unavailable'), ValueError('bad sample'), subprocess.TimeoutExpired('iostat', 5)):
+            with patch.object(hp.platform, 'system', return_value='Darwin'), patch.dict(os.environ, AGENT_STEP_ASIDE=''), \
+                    patch.object(machine_allocator, 'his_mac', return_value=True), patch.object(machine_allocator, 'share_short', return_value=None), \
+                    patch.object(hp, 'upkeep_idle_percent', side_effect=failure), patch.object(hp.time, 'sleep') as sleep, patch.object(hp, 'background'):
+                self.assertTrue(hp.step_aside('learning', 60))
+            sleep.assert_not_called()
+
+    def test_upkeep_reuses_recent_raw_cpu_and_zero_wait_never_samples(self):
+        import host_platform as hp
+        with tempfile.TemporaryDirectory() as folder, patch.object(hp.time, 'time', return_value=1000), \
+                patch.object(hp, 'mac_idle_percent', return_value=70) as cpu:
+            path = Path(folder) / 'cpu.json'
+            with patch.object(hp, 'samples_path', return_value=path):
+                path.write_text(json.dumps([[990, 5]]))
+                self.assertEqual(hp.upkeep_idle_percent(), 5)
+                cpu.assert_not_called()
+                for rows in ([], [[969, 5]], [[1001, 5]], [[999, float('nan')]], [[999, 101]], [[True, 10]], ['bad']):
+                    path.write_text(json.dumps(rows))
+                    self.assertIsNone(hp.upkeep_idle_percent(sample=False))
+                cpu.assert_not_called()
+                path.write_text('invalid')
+                self.assertEqual(hp.upkeep_idle_percent(), 70)
+                self.assertEqual(hp.upkeep_idle_percent(), 70)
+                cpu.assert_called_once_with()
 
     def test_quota_windows_and_identity_remain_paired_during_a_switch(self):
         import host_platform as hp
