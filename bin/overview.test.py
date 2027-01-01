@@ -780,6 +780,81 @@ class VerbatimHistory(unittest.TestCase):
             self.assertEqual(ov.reply(recovered, NOW).count(words), 1)
             self.assertIn("Different actual text in the same second.", ov.page(recovered, NOW))
 
+    def test_local_complete_history_survives_bangkok_midnight_without_cache_or_upload(self):
+        import ask_audit
+        import overview_live as live
+        sid = "synthetic-rollover"
+        question, recovered = "Keep this exact question?", "Exact **answer**.\n\nA separate paragraph."
+        queued, final = "And this queued question?", "The queued answer stays whole."
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / f"{sid}.jsonl"
+            rows = [
+                {"type": "session_meta", "payload": {"id": sid, "cwd": home}},
+                {"type": "user", "timestamp": at(-10), "message": {"content": question}},
+                {"type": "assistant", "timestamp": at(-9), "message": {"content": recovered, "stop_reason": "end_turn"}},
+                # Queued inputs and replies can be written out of timestamp order.
+                {"type": "assistant", "timestamp": at(-5), "message": {"content": final, "stop_reason": "end_turn"}},
+                {"type": "attachment", "timestamp": at(-8), "attachment": {
+                    "type": "queued_command", "origin": {"kind": "human"}, "prompt": queued}}]
+            path.write_text("\n".join(map(json.dumps, rows)) + "\n")
+            original = answer([])
+            original["history"] = {"said": [{"id": "original", "at": at(-10), "session": sid, "words": question, "prs": []}],
+                                   "replied": [{"id": "withheld", "at": at(-9), "session": sid, "to": "original",
+                                                "words": "[kept on fixture: looks like a key or names other work]", "final": True}],
+                                   "open_asks": ["original"]}
+            with mock.patch.object(ov.db, "profile_here", return_value="own"), mock.patch("record_sync.project", return_value="o/r"), \
+                 mock.patch.object(ask_audit, "worker_chats", return_value=set()), \
+                 mock.patch.object(ov, "local_display_safe", return_value=True), \
+                 mock.patch.object(live.db, "keep", side_effect=AssertionError("upload")), \
+                 mock.patch.object(live.transcript_index, "fold", side_effect=AssertionError("index")), \
+                 mock.patch.object(live, "read", wraps=live.read) as read:
+                before = ov.local_overlay([original], home, NOW, session=sid, path=path)
+                midnight = NOW + dt.timedelta(hours=3)
+                after = ov.local_overlay([original], home, midnight, session=sid, path=path)
+            self.assertEqual([call.args[1] for call in read.call_args_list], [0, 0])
+            self.assertTrue(all(call.kwargs == {"replay": True} for call in read.call_args_list))
+            for snapshot in (before, after):
+                conversations = ov.conversations(snapshot, midnight)
+                self.assertEqual({r["question"]["words"] for r in conversations}, {question, queued})
+                self.assertEqual({r["question"]["words"]: r["latest_answer"]["words"] for r in conversations},
+                                 {question: recovered, queued: final})
+                page = ov.page(snapshot, midnight)
+                self.assertIn(recovered, page)
+                self.assertIn(final, page)
+            self.assertIn(recovered, ov.reply(before, NOW))
+            self.assertNotIn(question, ov.reply(after, midnight))
+            self.assertNotIn(recovered, ov.reply(after, midnight))
+            self.assertEqual(original["history"]["replied"][0]["id"], "withheld")
+            self.assertEqual(list(Path(home).iterdir()), [path])
+
+    def test_local_linear_windows_keep_peer_cutoffs_and_filtered_human_boundaries(self):
+        import overview_live as live
+        sid = "synthetic-windows"
+        times = {n: ov.when(at(n)) for n in range(-30, 0)}
+        display = {times[-12]: "Last exact question?", times[-20]: "Filtered question?", times[-30]: "First exact question?"}
+        inputs = live.Said([], display)
+        replies = live.Replies()
+        replies.extend((times[n], words) for n, words in [
+            (-28, "First direct answer."), (-27, "At the peer cutoff."), (-26, "Unlinked peer continuation."),
+            (-25, "PR #1 stays an unlinked reference."), (-18, "PR #1 follows the filtered input."),
+            (-11, "Last direct answer."), (-9, "Last final answer.")])
+        replies.completed.update(times[n] for n in (-28, -26, -25, -18, -9))
+        replies.boundaries.update([*display, times[-29], times[-27], times[-10]])
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "native.jsonl"
+            path.write_text(json.dumps({"type": "session_meta", "payload": {"id": sid, "cwd": home}}) + "\n")
+            with mock.patch.object(ov.db, "profile_here", return_value="own"), mock.patch("record_sync.project", return_value="o/r"), \
+                 mock.patch.object(live, "read", return_value=(inputs, replies, None, set())), \
+                 mock.patch.object(ov, "local_display_safe", side_effect=lambda words, _: words != "Filtered question?"):
+                changed = ov.local_overlay([answer([])], home, NOW, session=sid, path=path)
+            history = changed[0]["history"]
+            questions = {q["words"]: q["id"] for q in history["said"]}
+            targets = {r["words"]: r["to"] for r in history["replied"]}
+            self.assertEqual(targets, {"First direct answer.": questions["First exact question?"],
+                                       "PR #1 stays an unlinked reference.": None,
+                                       "PR #1 follows the filtered input.": None,
+                                       "Last direct answer.": questions["Last exact question?"]})
+
 
 if __name__ == "__main__":
     unittest.main()
