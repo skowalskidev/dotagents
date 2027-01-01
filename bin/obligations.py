@@ -2684,20 +2684,23 @@ def product_units_inputs(root, merged_prs, since, now):
 
 
 _CAPTURE_STATES = contextvars.ContextVar('obligation_capture_states', default=None)
+_CAPTURE_REPLY = contextvars.ContextVar('obligation_capture_reply_scope', default=False)
 
 
 @contextlib.contextmanager
-def capture_store_reads():
+def capture_store_reads(*, reply_watch=False):
     """Reuse identical reads only within this capture, never across messages.
 
     A ContextVar keeps concurrent/nested captures independent. Only reply-watch's
     membership and due readers share these snapshots; they do not mutate them.
     """
     token = _CAPTURE_STATES.set({})
+    scope_token = _CAPTURE_REPLY.set(reply_watch)
     try:
         yield
     finally:
         _CAPTURE_STATES.reset(token)
+        _CAPTURE_REPLY.reset(scope_token)
 
 
 def _capture_store_mark(root):
@@ -2737,7 +2740,16 @@ def store_state(root):
     if key in cache and cache[key][0] == before:
         return cache[key][1]
     cache.pop(None, None)
-    result = state_of(store_rows(root), record_sync.kept_reports(root))
+    try:
+        # The only callers inside capture_store_reads are reply-watch membership
+        # and due readers. Replay fresh source rows, never a persisted verdict.
+        result = (state_of(placed(record_sync.reply_watch_rows(root))) if _CAPTURE_REPLY.get() else
+                  state_of(store_rows(root), record_sync.kept_reports(root)))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, record_sync.sqlite3.Error):
+        # Ambiguous index/buffer evidence takes the original canonical read.
+        # Do not memoize a fallback as a complete scoped read.
+        cache.pop(key, None)
+        return state_of(store_rows(root), record_sync.kept_reports(root))
     # A write or buffer refresh during the fold makes it ineligible for reuse.
     cache.pop(key, None)
     try:
@@ -6211,7 +6223,7 @@ def capture_prompt(payload):
     sid = str(payload.get("session_id") or "")
     try:
         import reply_watch  # a worker's report of a sent Slack ask opens the Orchestrator's reply watch
-        with capture_store_reads():
+        with capture_store_reads(reply_watch=True):
             reply_watch.capture_prompt(payload)
     except Exception:  # noqa: BLE001 - advisory capture never blocks prompt intake
         pass
