@@ -259,6 +259,83 @@ class PlainCaptureEvidence(unittest.TestCase):
         self.assertEqual(se.current_review(pull, B, [ASK], ['web/Button.tsx'], compare, now=300), [])
         route.assert_called_once_with(['api', f'repos/example/repo/compare/aaaaaaaaaa...{B}'])
 
+    # Learning capture-visible-scope-20270102: a selected content tree does not
+    # promote its service ancestor into the captured surface. Test inputs still count.
+    def scoped_pull(self, files):
+        pull = self.plain()
+        pull['body'] = pull['body'].replace('`ccccccccc`', '`' + B + '`')
+        pull['files']['nodes'] = [dict(path=p) for p in files]
+        return pull
+
+    def scoped_route(self, pull, changed):
+        diff = dict(status='ahead', base_commit=dict(sha=A), merge_base_commit=dict(sha=A),
+                    commits=[dict(sha=B)], files=[dict(filename=p) for p in changed])
+        def read(args):
+            if '/compare/' in args[1]:
+                return diff
+            if '/files?' in args[1]:
+                return [dict(filename=p['path']) for p in pull['files']['nodes']]
+            return dict(pull, state='open', head=dict(sha=B))
+        return Mock(side_effect=read)
+
+    def scoped_reviews(self, pull, changed):
+        # Use the real screen rule, including the shared ui-text selection. Both
+        # provider routes must apply the same test exclusion and tree comparison.
+        with patch('monitoring_only.project_manifest', return_value=({}, None)), \
+             patch.object(se, 'relevant_asks', return_value={'42': [ASK]}):
+            direct = se.observe_current('/fixture', 'example/repo', 42, B,
+                                        route=self.scoped_route(pull, changed), asks=[ASK])
+            inventory = dict(pull)
+            se.annotate('/fixture', 'example/repo', [inventory], self.scoped_route(pull, changed))
+        return direct, inventory['reviewCurrent']
+
+    def test_shared_ui_text_does_not_make_server_processing_visible(self):
+        pull = self.scoped_pull(['web/components/Button.tsx',
+                                 'service/functions/_shared/ui-text/en/example.ts'])
+        changed = ['service/functions/_shared/transport.ts', 'service/functions/module/index.ts',
+                   'service/functions/module/answer_test.ts', 'service/functions/module/model.ts',
+                   'service/functions/module/model_test.ts']
+        self.assertTrue(se.reuse_proof(pull['body']))
+        self.assertEqual(self.scoped_reviews(pull, changed), ([], []))
+
+    def test_content_siblings_runtime_inputs_and_unknowns_still_require_recapture(self):
+        pull = self.scoped_pull(['web/components/Button.tsx',
+                                 'service/functions/_shared/ui-text/en/example.ts'])
+        for path in ['service/functions/_shared/ui-text/fr/sibling.ts',
+                     'service/functions/_shared/ui-text/data.json', 'web/components/Sibling.ts',
+                     'web/generated/page.html', 'shared/runtime.ts', 'unknown/runtime.ts',
+                     'service/functions/module/schema.sql', 'tests/fixtures/state.json',
+                     'e2e/mock-data/foo.json', 'web/__tests__/fixtures/state.json',
+                     'web/tests/seed.json', 'tests/package.json', 'backend/fixtures/state.json',
+                     'service/functions/module/mock-data.json', 'pnpm-lock.yaml']:
+            with self.subTest(path=path):
+                for bad in self.scoped_reviews(pull, [path]):
+                    self.assertTrue(any('runtime tree changed' in row for row in bad), bad)
+
+    def test_test_only_changes_never_count_as_visible_or_runtime_changes(self):
+        tests = ['web/Button.test.tsx', 'web/Button.spec.ts', 'web/answer_test.ts',
+                 'web/answer_test.mjs', 'web/tests/Only.tsx', 'web/nested/__tests__/Only.tsx',
+                 'service/functions/_shared/ui-text/en/example_test.ts',
+                 'service/functions/_shared/ui-text/tests/Only.ts', 'ios/Feature/FooTests.swift',
+                 'tests/fixtures/state.test.ts', 'e2e/mock-data/foo_test.ts']
+        pull = self.scoped_pull(['web/components/Button.tsx',
+                                 'service/functions/_shared/ui-text/en/example.ts'] + tests)
+        self.assertEqual(self.scoped_reviews(pull, tests), ([], []))
+        # Excluding tests is independent of reuse prose and of the supplied screen rule.
+        compare = se.CaptureComparison('/fixture', 'example/repo', None, lambda p: True, '')
+        compare.changes = Mock(return_value=tests)
+        self.assertTrue(compare(A, B, tests))
+        # A test-only PR owes no media on either route, even when it is TSX or ui-text.
+        pull = self.scoped_pull(tests)
+        pull['body'] = f'## Test matrix (head {B})\nOnly unit tests changed.'
+        self.assertEqual(self.scoped_reviews(pull, tests), ([], []))
+
+    def test_ordinary_visible_trees_keep_runtime_siblings_in_scope(self):
+        for tree in ['web', 'src', 'site']:
+            pull = self.scoped_pull([tree + '/components/Button.tsx'])
+            for bad in self.scoped_reviews(pull, [tree + '/runtime.ts']):
+                self.assertTrue(any('runtime tree changed' in row for row in bad), bad)
+
     def test_verified_short_target_prefix_needs_no_reuse_prose(self):
         pull = self.plain()
         pull['body'] = pull['body'][:pull['body'].index('The screenshots were recaptured')] + (

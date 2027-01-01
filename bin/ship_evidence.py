@@ -204,6 +204,22 @@ def reuse_proof(body):
             and bool(re.search(r'(?is)\bfixture\w*\b[^.!?]{0,180}\b(?:byte.identical|identical|unchanged)\b', body)))
 
 
+CAPTURE_INPUT = re.compile(r'fixture|seed|mock|snapshot|lock|package|dependenc|config|asset', re.I)
+
+
+def test_only_path(path):
+    """Test names/locations only; fixtures, mocks and other runtime inputs remain in scope."""
+    if re.search(r'[._-](?:test|spec)\.[^/]+$|(?:^|/)test_[^/]+\.py$|Tests?\.swift$', path):
+        return True
+    return bool(re.search(r'(?:^|/)(?:tests?|__tests__|e2e)/', path)
+                and not CAPTURE_INPUT.search(path))
+
+
+def visible_paths(paths, shows):
+    """Use the existing project screen classifier, excluding test-only files first."""
+    return [p for p in paths if not test_only_path(p) and shows(p)]
+
+
 class CaptureComparison:
     """Shared hosted direct-tree comparison. Local-only captures cannot certify a PR.
 
@@ -253,23 +269,30 @@ class CaptureComparison:
             changed_paths = self.changes(old, new)
             # Every visible tree is included, including unchanged siblings absent from
             # the PR diff. Other source, dependencies, config and fixtures stay in scope.
-            visible = [p for p in paths if self.shows(p)]
+            visible = visible_paths(paths, self.shows)
             roots = set()
             for path in visible:
                 parts = path.split('/')
                 at = next((i for i, part in enumerate(parts[:-1]) if part in
-                           ('web', 'site', 'client', 'frontend', 'app', 'src', 'ui', 'public', 'assets')), 0)
-                roots.add('/'.join(parts[:at+1]) + '/' if len(parts) > 1 else '')
+                           ('web', 'site', 'client', 'frontend', 'app', 'src', 'ui', 'public', 'assets',
+                            'locale', 'locales', 'i18n', 'ui-text')), None)
+                # A selected content tree is not its service ancestor. For other
+                # selected files retain their siblings, never infer a whole top-level tree.
+                root = parts[:at+1] if at is not None else parts[:-1]
+                if root:
+                    roots.add('/'.join(root) + '/')
             def included(path):
+                if test_only_path(path):
+                    return False
                 if any(path.startswith(r) for r in roots) or self.shows(path):
                     return True
                 if path in paths or any(path.startswith(p.rstrip('/') + '/') for p in paths):
                     return True
-                if re.search(r'(?i)fixture|seed|mock|snapshot|lock|package|dependenc|config|asset', path):
+                if CAPTURE_INPUT.search(path):
+                    return True
+                if path.lower().endswith('.sql'):
                     return True
                 if self.reuse and re.search(r'(?:^|/)(?:server|backend|functions|api)/', path):
-                    return False
-                if self.reuse and re.search(r'\.(?:test|spec)\.[^/]+$', path):
                     return False
                 return True
             changed = sorted(p for p in changed_paths if included(p))
@@ -457,7 +480,7 @@ def observe_current(root, repo, number, proposed='', *, route=None, deadline=Non
             if page > 30:
                 raise ValueError('file list truncated')
         shows = overview.screen_rule(repo)
-        visible = [p for p in changed if shows(p)]
+        visible = visible_paths(changed, shows)
         asks = relevant_asks(root, repo, number) if asks is None else asks
         if asks and not CURRENT.search(pull.get('body') or '') and 'lastEditedAt' not in pull:
             read_body_edit(route, repo, number, pull)
@@ -561,7 +584,7 @@ def annotate(root, repo, prs, route=None):
             pull['reviewRefresh'] = False
             continue
         try:
-            files = [f['path'] for f in connection['nodes'] if shows(f['path'])]
+            files = visible_paths([f['path'] for f in connection['nodes']], shows)
             if batch is None:
                 raise ValueError('asks unread')
             asks = batch.get(str(pull['number']), [])
