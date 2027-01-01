@@ -11,9 +11,13 @@ import pr_status
 import work_queue
 import outbound_message
 import io
+import os
 import contextlib
 import sys
 import obligations
+import tempfile
+from pathlib import Path
+import record_sync
 
 A, B = 'a' * 40, 'b' * 40
 IMAGE = 'https://github.com/user-attachments/assets/example-picture'
@@ -152,6 +156,90 @@ class Publication(unittest.TestCase):
         result = overview.item(dict(picks=[pick]), rows[0], now)
         self.assertEqual(result['group'], 'wait')
         self.assertEqual(result['ours'], '')
+
+
+class AskGeneration(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='ship-ask-generation-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / 'checkout'
+        self.other = Path(temp.name) / 'unrelated'
+        (self.root / '.context').mkdir(parents=True)
+        self.other.mkdir()
+        self.ledger = Path(temp.name) / 'canonical-ledger.md'
+        self.ledger.write_text('initial ask\n')
+        self.local = record_sync.path_of(self.root, 'obligations')
+        self.local.write_text('')
+        self.buffer = Path(temp.name) / 'shared-buffer'
+        self.buffer.write_text('')
+        self.cache = Path(temp.name) / 'prs.json'
+        for target, options in [
+                ('decision_ledger.policy_roots', dict(return_value=[self.root, self.other])),
+                ('obligations.ledger_path', dict(side_effect=lambda root: self.ledger if root == self.root else self.other / 'absent.md')),
+                ('record_sync.fresh', dict(return_value=None)),
+                ('record_sync.old', dict(return_value='')),
+                ('record_sync.is_shared', dict(side_effect=lambda root: root == self.root)),
+                ('record_sync.known', dict(return_value=('personal', 'example/repo'))),
+                ('record_sync.buffer_file', dict(return_value=self.buffer))]:
+            mocked = patch(target, **options)
+            mocked.start()
+            self.addCleanup(mocked.stop)
+
+    def test_poll_uses_marks_without_reading_store_or_ledger_content(self):
+        with patch.object(Path, 'read_text', side_effect=AssertionError('content read')):
+            first = se.ask_generation(self.root, 'example/repo')
+            self.assertEqual(first, se.ask_generation(self.root, 'example/repo'))
+        # The unrelated checkout has neither store nor ledger; its absence is stable.
+        self.local.write_text('{"t":"open","id":"new-binding"}\n')
+        second = se.ask_generation(self.root, 'example/repo')
+        self.assertNotEqual(first, second)
+        self.ledger.write_text('initial ask\na follow-up ask\n')
+        self.assertNotEqual(second, se.ask_generation(self.root, 'example/repo'))
+
+    def test_freshened_shared_buffer_invalidates_green_cache_once(self):
+        held = dict(repo='example/repo', viewer='owner', ok=True, at=work_queue.time.time(),
+                    read_at=150, prs=[dict(number=42, url='https://github.com/example/repo/pull/42',
+                                           reviewCurrent=[], reviewRefresh=False)])
+        self.cache.write_text(json.dumps(held))
+        with patch.object(work_queue, '_pr_cache', return_value=self.cache), \
+             patch('monitoring_only.origin_slug', return_value='example/repo'), \
+             patch.object(work_queue, 'read_pr_cache', side_effect=lambda *args: json.loads(self.cache.read_text())), \
+             patch.object(se, 'relevant_asks', return_value={}) as asks, \
+             patch.dict(os.environ):
+            # Do not let an inherited PR fixture bypass the real cache branch.
+            os.environ.pop('WORK_QUEUE_PRS', None)
+            self.assertEqual(work_queue.open_prs(self.root)[0]['reviewCurrent'], [])
+            self.assertEqual(work_queue.open_prs(self.root)[0]['reviewCurrent'], [])
+            self.assertEqual(asks.call_count, 1)
+            asks.return_value = {'42': [ASK]}
+            def refreshed(root):
+                if root == self.root:
+                    self.buffer.write_text('other-machine\t1\t{"t":"open","id":"binding"}\n')
+            with patch('record_sync.fresh', side_effect=refreshed):
+                pull = work_queue.open_prs(self.root)[0]
+            self.assertTrue(pull['reviewCurrent'])
+            self.assertTrue(pull['reviewRefresh'])
+            work_queue.open_prs(self.root)
+            self.assertEqual(asks.call_count, 2)
+
+    def test_failures_do_not_leave_cached_pr_ready(self):
+        held = dict(repo='example/repo', viewer='owner', ok=True, at=work_queue.time.time(),
+                    prs=[dict(number=42, url='https://github.com/example/repo/pull/42',
+                              reviewCurrent=[], reviewRefresh=False)])
+        with patch.object(work_queue, '_pr_cache', return_value=self.cache), \
+             patch('monitoring_only.origin_slug', return_value='example/repo'), \
+             patch.object(work_queue, 'read_pr_cache', side_effect=lambda *args: json.loads(self.cache.read_text())), \
+             patch.dict(os.environ):
+            os.environ.pop('WORK_QUEUE_PRS', None)
+            for target, options in [('record_sync.mark', dict(side_effect=PermissionError('unreadable store'))),
+                                    ('record_sync.old', dict(return_value='shared read failed')),
+                                    ('obligations.ledger_path', dict(side_effect=PermissionError('unreadable ledger')))]:
+                self.cache.write_text(json.dumps(held))
+                with self.subTest(target=target), patch(target, **options):
+                    pull = work_queue.open_prs(self.root)[0]
+                self.assertTrue(pull['reviewCurrent'])
+                self.assertFalse(pull['reviewRefresh'])
+                self.assertIsNone(work_queue.pr_assignment(pull, {}))
 
 
 if __name__ == '__main__':

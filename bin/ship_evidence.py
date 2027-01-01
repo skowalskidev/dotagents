@@ -161,12 +161,25 @@ def invalidate_after_read(root, repo, prs, read_at):
 
 def ask_generation(root, repo):
     import decision_ledger
+    import obligations
+    import record_sync
     rows = []
     for source in decision_ledger.policy_roots(root, repo):
-        for name in ('intent-ledger.md', 'obligations.jsonl'):
-            path = Path(source) / '.context' / name
-            stat = path.stat() if path.exists() else None
-            rows.append((str(path), stat.st_mtime_ns if stat else 0, stat.st_size if stat else 0))
+        # A cache hit still refreshes first: it may replace the shared buffer now.
+        record_sync.fresh(source)
+        try:
+            store = record_sync.mark(source, 'obligations')
+        except FileNotFoundError:
+            store = None  # an unrelated checkout need not have any work rows
+        if why := record_sync.old(source):
+            raise OSError(why)
+        path = obligations.ledger_path(source)
+        try:
+            stat = path.stat()
+            ledger = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        except FileNotFoundError:
+            ledger = None
+        rows.append((str(source), str(path), ledger, store))
     return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
 
