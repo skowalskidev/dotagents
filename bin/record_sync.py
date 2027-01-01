@@ -51,6 +51,7 @@ import os
 from pathlib import Path
 import random
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -595,6 +596,175 @@ def load(root, store, strict=True, having=()):
     return [(machine, row) for machine, line in merged(root, mine, others) if (row := row_of(line))]
 
 
+def reply_watch_rows(root):
+    """Scoped *source* index, never a folded state or an authority verdict.
+
+    Cache byte offsets, digests and merge-order inputs, without record/prompt text.
+    Read only appended bytes on growth; replacement, truncation, boundary changes
+    and an in-place edit rebuild the index. Reread selected source lines on EVERY
+    lookup and run canonical Order over ALL metadata, including unrelated rows.
+    A failed or racing read raises; callers must not treat it as an empty store.
+    """
+    root = Path(root)
+    fresh(root)
+    shared_here = is_shared(root)
+    profile, name = known(str(root)) if shared_here else ('', '')
+    sent_path = buffer_file(profile, name, 'obligations') if shared_here else None
+    paths = [path_of(root, 'obligations'), sent_path]
+    # Private classification is an ordering input only. Invalidate it on every
+    # identity/profile change, and recompute it from source, never a saved verdict.
+    identity = Path(os.environ.get('AGENT_IDENTITY_FILE') or boundaries.IDENTITY)
+    def signature(path):
+        try:
+            st = path.stat()
+            return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+        except FileNotFoundError:
+            return None
+    boundary = json.dumps([profile, name, signature(identity), signature(db.files() / 'shared'),
+                           signature(db.files() / 'machine'), signature(trying(root)) if shared_here else None,
+                           [os.environ.get(k) for k in ('CONFIG_DB_HOME', 'CONFIG_DB_STATE', 'CONFIG_DB_MACHINE')]])
+    index = (Path(os.environ.get('AGENT_PROMPT_STATE') or Path.home() / '.agents/state/prompt-hooks') /
+             'reply-index' / (hashlib.sha256(str(root.resolve()).encode()).hexdigest() + '.sqlite'))
+    index.parent.mkdir(parents=True, exist_ok=True)
+    # Creation permissions apply before sqlite ever opens it.
+    os.close(os.open(index, os.O_CREAT | os.O_RDWR, 0o600))
+    started = time.monotonic()
+    decoded = 0
+    with sqlite3.connect(index, timeout=2) as conn:
+        conn.execute('begin immediate')
+        conn.execute('create table if not exists meta (k text primary key, v text)')
+        conn.execute('create table if not exists entry (src integer, off integer, size integer, digest text, machine text, '
+                     'place integer, ident text, watch integer, global_note integer, ts real, private integer, opens integer, '
+                     'primary key(src, off))')
+        conn.execute('create table if not exists choice (rank integer primary key, src integer, off integer)')
+        previous = dict(conn.execute('select k,v from meta'))
+        if previous.get('boundary') != boundary:
+            conn.execute('delete from entry')
+            conn.execute('delete from meta')
+            previous = {}
+        before = [signature(p) if p else None for p in paths]
+        changed = not previous
+        for src, path in enumerate(paths):
+            old = json.loads(previous.get(str(src), 'null'))
+            current = before[src]
+            if old == current:
+                continue
+            changed = True
+            # Appends are the only incremental mutation. ctime/mtime changes at
+            # unchanged length, rotation and compaction all require a rebuild.
+            append = bool(old and current and old[:2] == current[:2] and old[2] < current[2])
+            start = old[2] if append else 0
+            if not append:
+                conn.execute('delete from entry where src=?', (src,))
+            if current:
+                with path.open('rb') as stream:
+                    if start:
+                        stream.seek(start - 1)
+                        if stream.read(1) != b'\n':
+                            # A partial record can be completed by an append.
+                            conn.execute('delete from entry where src=?', (src,))
+                            start = 0
+                    stream.seek(start)
+                    while True:
+                        offset = stream.tell()
+                        data = stream.readline()
+                        if not data:
+                            break
+                        if not data.strip():
+                            continue
+                        raw = data.decode('utf-8', 'replace').rstrip('\n')
+                        machine, place, line = '', 1, raw
+                        if src:
+                            machine, number, line = raw.split('\t', 2)
+                            place = int(number)
+                        try:
+                            row = json.loads(line)
+                            decoded += 1
+                            if not isinstance(row, dict):
+                                raise ValueError('non-object obligation')
+                        except ValueError:
+                            # A malformed line may become valid on a later append;
+                            # leave no reusable generation for that partial read.
+                            raise OSError('ambiguous obligation source')
+                        ident = hashlib.sha256(str(row.get('id', '')).encode()).hexdigest()
+                        conn.execute('insert or replace into entry values (?,?,?,?,?,?,?,?,?,?,?,?)',
+                            (src, offset, len(data), hashlib.sha256(line.encode()).hexdigest(), machine, place, ident,
+                             row.get('source') == 'reply-watch',
+                             str(row.get('id', '')).startswith('#') or row.get('t') == 'overdue-alert',
+                             stamp(row), bool(not src and stamp(row) and shared_here and private(line, profile)), opens(row)))
+            conn.execute('insert or replace into meta values (?,?)', (str(src), json.dumps(current)))
+        if [signature(p) if p else None for p in paths] != before:
+            raise OSError('obligations changed during index read')
+        conn.execute('insert or replace into meta values (?,?)', ('boundary', boundary))
+        # held() rejects a buffer whose line count does not match its receipt.
+        if shared_here:
+            expected = (told(profile, name).get('obligations') or {}).get('held')
+            if conn.execute('select count(*) from entry where src=1').fetchone()[0] != (expected or 0):
+                raise OSError('obligation buffer does not match its receipt')
+        if not any(before):
+            raise FileNotFoundError(str(paths[0]))
+        if changed:
+            _reply_index_order(conn, shared_here and trying(root).exists())
+        # A warm call queries only the chosen offsets. It neither reads the raw
+        # buffer nor walks all of its metadata again.
+        chosen = conn.execute('select e.src,e.off,e.size,e.digest,e.machine from choice c join entry e '
+                              'on e.src=c.src and e.off=c.off order by c.rank')
+        result = []
+        with contextlib.ExitStack() as stack:
+            streams = {src: stack.enter_context(path.open('rb')) for src, path in enumerate(paths) if path and before[src]}
+            for src, offset, size, digest, machine, *_ in chosen:
+                stream = streams[src]
+                stream.seek(offset)
+                raw = stream.read(size).decode('utf-8', 'replace').rstrip('\n')
+                line = raw.split('\t', 2)[2] if src else raw
+                if hashlib.sha256(line.encode()).hexdigest() != digest:
+                    raise OSError('obligation offset changed')
+                row = json.loads(line)
+                decoded += 1
+                result.append((machine, row))
+        if [signature(p) if p else None for p in paths] != before:
+            raise OSError('obligations changed during scoped read')
+        # One bounded numeric sample. Never emit source paths, identities or text.
+        conn.execute('insert or replace into meta values (?,?)', ('sample', json.dumps(dict(
+            seconds=round(time.monotonic()-started, 4), decoded=decoded, selected=len(result),
+            records=conn.execute('select count(*) from entry').fetchone()[0]))))
+        return result
+
+
+def _reply_index_order(conn, taking_on):
+    """Recompute offsets on source changes with the exact merged()/Order rules."""
+    entries = list(conn.execute('select src,off,size,digest,machine,place,ident,watch,global_note,ts,private,opens '
+                                'from entry order by src,off'))
+    mine = [e for e in entries if not e[0]]
+    sent = [e for e in entries if e[0] and (not taking_on or e[4])]
+    identities = {e[6] for e in entries if e[7]}
+    here, own, ends, ordered, order = {e[3] for e in mine}, [], [], [], Order()
+    here_at = -1 if sent and taking_on else 1
+    for entry in sent:
+        if entry[3] not in here:
+            at = order.at_values(entry[4], entry[5], entry[9], entry[6])
+            ordered.append((at, 0, entry))
+            if not entry[4]:
+                own.append((entry[9], at))
+    for entry in mine:
+        ts, priv, opening = entry[9:12]
+        if not (sent and ts and priv):
+            at = order.at_values('', here_at, ts, entry[6])
+            ordered.append((at, 0, entry))
+            own.append((ts, at))
+        elif opening:
+            ordered.append((ts, -1, entry))
+        else:
+            ends.append(entry)
+    for entry in ends:
+        ts = entry[9]
+        ordered.append((max([ts] + [at for wrote, at in own if wrote <= ts]), 1, entry))
+    chosen = [e for _, _, e in (sorted(ordered, key=lambda e: e[:2]) if sent else ordered)
+              if e[6] in identities or e[8]]
+    conn.execute('delete from choice')
+    conn.executemany('insert into choice values (?,?,?)', ((n, e[0], e[1]) for n, e in enumerate(chosen)))
+
+
 def holds(root, store, *words):
     """Whether a line of any machine has all these words. Nothing is parsed, so it costs a tenth of load()."""
     try:
@@ -671,9 +841,13 @@ class Order:
         self.high, self.item = {}, {}
 
     def at(self, machine, place, line):
-        at = placed_at(self.high, machine, written(line))
+        return self.at_values(machine, place, written(line), (row_of(line) or {}).get('id') if place < 0 else None)
+
+    def at_values(self, machine, place, timestamp, ident):
+        """The same ordering for raw records and the text-free offset index."""
+        at = placed_at(self.high, machine, timestamp)
         if place < 0:
-            item = machine, (row_of(line) or {}).get("id")
+            item = machine, ident
             at = self.item[item] = max(at, self.item.get(item, at))
         return at
 

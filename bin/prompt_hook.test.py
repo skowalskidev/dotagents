@@ -711,7 +711,8 @@ class CaptureStoreReads(unittest.TestCase):
             scope = patch.object(target, name, return_value=value)
             scope.start()
             self.addCleanup(scope.stop)
-        scope = patch.dict(os.environ, AGENT_IDENTITY_FILE=str(self.home / 'identity.json'))
+        scope = patch.dict(os.environ, AGENT_IDENTITY_FILE=str(self.home / 'identity.json'),
+                           AGENT_PROMPT_STATE=str(self.home / 'prompt-state'))
         scope.start()
         self.addCleanup(scope.stop)
 
@@ -811,10 +812,11 @@ class CaptureStoreReads(unittest.TestCase):
         with patch.dict(os.environ, AGENT_DELEGATED_WORKER='0'), \
              patch.object(reply_watch, 'capture_prompt', side_effect=watch), \
              patch.object(typed_messages, 'headless', return_value=True), \
-             patch.object(ob, 'store_rows', wraps=ob.store_rows) as reads:
+             patch.object(ob.record_sync, 'reply_watch_rows', wraps=ob.record_sync.reply_watch_rows) as reads:
             for _ in range(2):
                 ob.capture_prompt(dict(hook_event_name='UserPromptSubmit', prompt='', cwd=str(self.root)))
                 self.assertIsNone(ob._CAPTURE_STATES.get())
+                self.assertFalse(ob._CAPTURE_REPLY.get())
             self.assertEqual(scopes, [True, True])
             self.assertEqual(reads.call_count, 2)
 

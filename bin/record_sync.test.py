@@ -33,6 +33,103 @@ STATE = tempfile.TemporaryDirectory(prefix="record-sync-state-")  # a case that 
 os.environ["CONFIG_DB_STATE"] = STATE.name
 
 
+class ReplyWatchIndex(unittest.TestCase):
+    """Offline, synthetic source-index parity and warm-read cost regression."""
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name)
+        self.root = self.home / 'repo'
+        self.file = self.root / '.context/obligations.jsonl'
+        self.file.parent.mkdir(parents=True)
+        for target, name, value in ((rs, 'fresh', None), (rs, 'is_shared', False),
+                                    (rs, 'poke', False), (rs.db, 'files', self.home / 'db')):
+            scope = mock.patch.object(target, name, return_value=value)
+            scope.start()
+            self.addCleanup(scope.stop)
+        scope = mock.patch.dict(os.environ, AGENT_PROMPT_STATE=str(self.home / 'index'),
+                                AGENT_IDENTITY_FILE=str(self.home / 'identity'))
+        scope.start()
+        self.addCleanup(scope.stop)
+
+    def write(self, rows, mode='w'):
+        with self.file.open(mode) as out:
+            for row in rows:
+                # Escaped identifiers and keys must be interpreted as JSON, not
+                # by substring membership in the raw line.
+                out.write(json.dumps(row, ensure_ascii=True) + '\n')
+
+    def projected(self, rows):
+        items = ob.state_of(rows)[0]
+        return {i: r for i, r in items.items() if r.get('source') == 'reply-watch'}
+
+    def test_33735_rows_46_watches_warm_reads_only_selected_source(self):
+        n = int(os.environ.get('AGENT_PROMPT_REPRO_ROWS', '33735'))
+        rows = [dict(t='open', id=f'other-{i}', source='request', ts=i, item='PRIVATE_SYNTHETIC_WORDS') for i in range(n-46)]
+        rows += [dict(t='open', id=f'watch-λ-{i}', source='reply-watch', ts=n+i, item='PRIVATE_SYNTHETIC_WORDS', pr='71') for i in range(46)]
+        self.write(rows)
+        expected = self.projected(rows)
+        self.assertEqual(self.projected([r for _, r in rs.reply_watch_rows(self.root)]), expected)
+        with mock.patch.object(rs, 'unsent', side_effect=AssertionError('full file read')), \
+                mock.patch.object(rs, 'cached', side_effect=AssertionError('full buffer read')), \
+                mock.patch.object(rs, '_reply_index_order', side_effect=AssertionError('full metadata replay')):
+            for _ in range(3):
+                self.assertEqual(self.projected([r for _, r in rs.reply_watch_rows(self.root)]), expected)
+        index, = (self.home / 'index/reply-index').glob('*.sqlite')
+        self.assertNotIn(b'PRIVATE_SYNTHETIC_WORDS', index.read_bytes())
+        with rs.sqlite3.connect(index) as conn:
+            sample = json.loads(conn.execute("select v from meta where k='sample'").fetchone()[0])
+        self.assertEqual((sample['decoded'], sample['selected']), (46, 46))
+        self.assertEqual(index.stat().st_mode & 0o777, 0o600)
+
+    def test_updates_thread_close_reopen_rewrite_rotation_and_escaped_ids(self):
+        ident = 'watch-λ-"\\'
+        rows = [dict(t='open', id=ident, source='reply-watch', ts=100, item='synthetic', pr='71'),
+                dict(t='update', id=ident, ts=101, changes=dict(next_check_at=900, due=1000)),
+                dict(t='close', id='#71', ts=102, evidence='fixture'),
+                dict(t='reopen', id='#71', ts=103, closed_at=102)]
+        for row in rows:
+            self.write([row], 'a')
+            whole = [r for _, r in rs.load(self.root, 'obligations', strict=False)]
+            self.assertEqual(self.projected([r for _, r in rs.reply_watch_rows(self.root)]), self.projected(whole))
+        replacement = [dict(t='open', id='replacement', source='reply-watch', ts=500, item='new')]
+        self.write(replacement)
+        self.assertEqual(self.projected([r for _, r in rs.reply_watch_rows(self.root)]), self.projected(replacement))
+        rotated = self.file.with_suffix('.rotated')
+        self.file.rename(rotated)
+        self.write(rows)
+        self.assertEqual(self.projected([r for _, r in rs.reply_watch_rows(self.root)]), self.projected(rows))
+        # A partial append is ambiguous, never a reusable empty lookup.
+        with self.file.open('a') as out:
+            out.write('{"t":')
+        with self.assertRaises(OSError):
+            rs.reply_watch_rows(self.root)
+
+    def test_unrelated_rows_affect_remote_order_and_private_checks_only_mine(self):
+        mine = [dict(t='update', id='watch', ts=149, changes=dict(next_check_at=600))]
+        sent = [('remote', 1, dict(t='open', id='watch', source='reply-watch', item='synthetic', ts=100)),
+                ('remote', 2, dict(t='open', id='unrelated', source='request', item='synthetic', ts=170)),
+                ('remote', 3, dict(t='close', id='watch', evidence='synthetic', ts=145))]
+        self.write(mine)
+        buffer = self.home / 'buffer'
+        buffer.write_text(''.join(f'{machine}\t{place}\t{json.dumps(row)}\n' for machine, place, row in sent))
+        with mock.patch.object(rs, 'is_shared', return_value=True), \
+                mock.patch.object(rs, 'known', return_value=('fixture', 'fixture/repo')), \
+                mock.patch.object(rs, 'buffer_file', return_value=buffer), \
+                mock.patch.object(rs, 'notes', return_value=self.home / 'notes'), \
+                mock.patch.object(rs, 'told', return_value={'obligations': {'held': len(sent)}}), \
+                mock.patch.object(rs, 'private', return_value=False) as private:
+            expected = rs.merged(self.root, list(map(json.dumps, mine)),
+                                 [(m, n, json.dumps(r)) for m, n, r in sent])
+            private.reset_mock()
+            result = rs.reply_watch_rows(self.root)
+            private.assert_called_once_with(json.dumps(mine[0]), 'fixture')
+            expected_rows = [json.loads(line) for _, line in expected]
+            self.assertEqual(self.projected([r for _, r in result]), self.projected(expected_rows))
+            with mock.patch.object(rs, '_reply_index_order', side_effect=AssertionError('metadata replay')):
+                self.assertEqual(rs.reply_watch_rows(self.root), result)
+
+
 class Off(unittest.TestCase):
     def test_a_folder_that_is_not_shared_starts_nothing(self):
         with mock.patch.object(rs, "shared", return_value=["/elsewhere"]), mock.patch.object(rs.subprocess, "Popen") as start:
