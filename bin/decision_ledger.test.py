@@ -509,6 +509,11 @@ def merge_orders_not_lost(env: dict, dl) -> None:
     check(not any(d["pr"] == "2120" for d in dl.replay(project).values()), "(3) an order reached a PR he never named")
     check(not dl.reaffirms("did you merge the ones i asked?") and not dl.reaffirms("don't merge the ones I asked you to"),
           "(3) a question or a negation counted as a re-confirmation")
+    check(dl.reaffirms("Okay, so for all of the PRs which I've told you to merge. I've told you to merge them."),
+          "(3) the PRs he told us to merge, said the other way round, counted as a new order without a number")
+    check(not dl.reaffirms("are you merging all the prs i've asked you to merge?") and not dl.reaffirms("don't touch the prs i told you to merge"),
+          "(3) a question or a negation in the other word order counted as a re-confirmation")
+    check("another word" in dl.merge_step("7") and "looked at again" not in dl.merge_step("7"), "a change after the merge word asks him again")
     rearms = len(decision_lines("rearm", (project / ".context" / "decisions.jsonl").read_text()))
     say("<pasted_content id=\"p\">merge what I already told you</pasted_content> is this right?", session="s9")
     check(len(decision_lines("rearm", (project / ".context" / "decisions.jsonl").read_text())) == rearms,

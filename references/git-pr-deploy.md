@@ -490,8 +490,8 @@ never re-runs the Deep tier.
 **DO turn on auto-merge in the same step as the last push, before the checks are through, and stop merging main again.** The words every
 agent gets are `merge_step` in `bin/decision_ledger.py`; no other place writes them again. GitHub queues the PR when its checks are green
 ([GitHub, Merging with a merge queue](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/merging-a-pull-request-with-a-merge-queue)):
-35 of 35 of ours went in by themselves. A later push keeps it on, so a product change nobody looked at would go in too: turn it off before that
-push and on again when the stages the change touches have run (main brought in, or a repaired test, needs none of this). A drop from the queue
+35 of 35 of ours went in by themselves. A later push keeps it on, so a product change nobody checked would go in too: turn it off before that
+push and on again when the stages the change touches have run, by yourself and without a word of his (main brought in, or a repaired test, needs none of this). A drop from the queue
 ends it too: on again after the repair. The queue tests against the current main itself, so only its conflict or red check is a reason to remerge.
 The landing gate's plan-ID row reads N/A for a merge-ordered PR that cites no frozen plan
 (`obligations.product_plan_waiver`), so no supervisor capture holds it.
@@ -706,6 +706,10 @@ Simon, 2026-12-08: "fix the config because I've already told you to merge ... lo
 in the project (5 PRs ejected from the queue and never re-queued, 10 refusals of orders he had typed).
 DO treat his order as standing until GitHub reports the PR MERGED: "merge #N", "merge #a #b #c", "merge if
 ready <url>", "once it's ready, just merge it", "when you're done, merge this in".
+Simon, 2027-01-02: "when I tell you to merge something, don't [...] ask me all the time. To repeat myself. And for more and more [...] merger words."
+DO build a change he asks for after his merge word as part of that order: show him the picture as news and merge at green. DON'T invent a
+new reply word for it (`cards ok` for #3244, ordered "merge when ready" the day before), and DON'T park an ordered PR without a hold in his
+own words (#3384 lay two days). Only his own hold, stop or close ends an order. TEST: no open question to him names a PR whose order stands.
 DO re-queue an ejected merge after updating the base and waiting for CI on the pinned head.
 `bin/decision_ledger.py follow_queue` reports an ejection until it is addressed. Carry the existing
 order across the commits required to finish the work, and verify each condition Simon named.

@@ -1342,8 +1342,9 @@ def merge_step(pr) -> str:
     """How an ordered pull request goes in: the one text for every place that tells an agent. A merge started once the checks are green waits
     for an agent who looks again: on 30 Dec 2026 four stood green for 70 to 80 minutes and one for five hours."""
     return (f"merge main in once, bring it to its bar and out of draft, push the last time and turn on auto-merge in that same step, before the checks are through (`{auto_merge(pr)}`). "
-            "GitHub queues it when they are green. Stay with it: a red check or a drop from the queue is yours to repair. Auto-merge is off while a product change "
-            "made after that waits to be looked at again, and on again after it or after a drop")
+            "GitHub queues it when they are green. Stay with it: a red check or a drop from the queue is yours to repair. A change he asks for after his merge "
+            "word is part of that order: turn auto-merge off for that push, run the checks it touches, show him the picture as news, and turn it on again. "
+            "Never ask him for another word; only his own hold or stop ends the order")
 
 
 def relay_wants(state: dict, stands=("pending",)) -> dict:
@@ -3136,11 +3137,21 @@ REAFFIRM_RE = re.compile(r"\b(?:auto[- ]?)?merg\w*\b[^.?!\n]{0,40}?\b(?:ones?|wh
                          r"|gave|named)\b", re.I)
 
 
+# The same said the other way round, as a complaint: "for all of the PRs which I've told you to merge" (2 Jan 2027, read as an unbound
+# order, so an agent was told to ask him for the numbers).
+REAFFIRM_TOLD_RE = re.compile(r"\b(?:ones?|what|prs?|those|these|them|everything|all)\b[^.?!\n]{0,24}?\bi(?:'ve|\s+have|\s+had)?\s+(?:already\s+)?"
+                              r"(?:asked|told|ordered)\s+you\s+to\s+(?:\w+\s+)?merge\b", re.I)
+REAFFIRM_NOT_RE = re.compile(r"\b(?:don't|do not|not|never|stop|hold|wait|unless|except)\b", re.I)
+
+
 def reaffirms(text: str) -> bool:
     """A typed sentence re-confirming earlier merge orders with no numbers: REAFFIRM_RE, as an order (not a question,
-    not negated)."""
+    not negated), or REAFFIRM_TOLD_RE."""
     flat = str(text or "").translate(_typed().APOSTROPHES)
     for s in _typed().SENTENCE_SPLIT_RE.split(flat):
+        if (REAFFIRM_TOLD_RE.search(s) and not REAFFIRM_NOT_RE.search(s) and not s.rstrip().endswith("?")
+                and not _typed().QUESTION_RE.match(s)):
+            return True
         m = REAFFIRM_RE.search(s)
         verb = re.compile(r"(?:auto[- ]?)?merg\w*", re.I).match(s, m.start()) if m else None
         if verb and not s.rstrip().endswith("?") and not _typed().QUESTION_RE.match(s) and _typed()._verb_orders(s, verb):
