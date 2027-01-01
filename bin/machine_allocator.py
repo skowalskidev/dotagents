@@ -1328,18 +1328,44 @@ def agents_held(machine, load):
     return (load.get('active_workers') or 0) + load.get('reserved_workers', 0)
 
 
+def account_profile(task, machine=None):
+    """The exact local Claude profile, or '' when its class alone cannot identify one."""
+    if task.get('agent') != 'claude' or not (machine or {}).get('local'):
+        return ''
+    import boundaries
+    profiles = boundaries.profiles()
+    names = [name for name, p in profiles.items() if p['class'] == task.get('boundary')]
+    name = task.get('profile') or (names[0] if len(names) == 1 else '')
+    return name if name in names and boundaries.own_login_here(name) else ''
+
+
 def account_login(load, task, machine=None):
-    """Identity paired with this probe's windows; None when the task uses another local login folder."""
+    """The actual launch identity; None when a separate local login cannot be identified."""
     if task.get('agent') == 'claude' and (machine or {}).get('local'):
         import boundaries
-        if task.get('boundary') in boundaries.own_login_classes():
-            return None
+        if task.get('boundary') in boundaries.own_login_classes() and (
+                not task.get('profile') or account_profile(task, machine)):
+            profile = account_profile(task, machine)
+            if not profile:
+                return None
+            import quota_resume
+            return quota_resume.login_key(boundaries.login_home(profile, 'claude'))
     return (load.get('account_logins') or {}).get(task.get('agent')) or {}
 
 
 def account_reason(load, task, machine=None):
     """Why the login this machine would use has no quota for the task, or None (also when nothing is known)."""
     provider = {'claude': 'anthropic', 'codex': 'openai'}.get(task.get('agent'))
+    if task.get('agent') == 'claude' and (machine or {}).get('local'):
+        import boundaries
+        if task.get('boundary') in boundaries.own_login_classes() and (
+                not task.get('profile') or account_profile(task, machine)):
+            try:
+                import subscription_balance
+                profile = account_profile(task, machine)
+                return subscription_balance.profile_stop(profile) if profile else None
+            except Exception:  # unknown or stale profile usage retains the existing admission policy
+                return None
     windows = (load.get('accounts') or {}).get(task.get('agent'))
     if not provider or not windows:
         return None
@@ -2190,7 +2216,8 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                 def plan_offer(e):
                     if task['agent'] == 'claude' and e[5].get('local'):
                         import boundaries
-                        if task.get('boundary') in boundaries.own_login_classes():
+                        if task.get('boundary') in boundaries.own_login_classes() and (
+                                not task.get('profile') or account_profile(task, e[5])):
                             return {}  # this task uses its own folder, not the default meter in the machine probe
                     return e[6].get('quota_plans') or {}
                 equal = [e for e in ranked if e[:2] == first[:2] and e[2] * finish_time.NEAR <= first[2]]  # the plan with more left decides among equally strong ones

@@ -711,6 +711,31 @@ def order_rows(rows: list, lead: str = '', since: float = 0, at: float | None = 
     return order
 
 
+def profile_stop(profile: str) -> str | None:
+    """Judge only the existing reading of the plan signed in to this profile's own folder."""
+    import boundaries
+    folder = boundaries.login_home(profile, 'claude')
+    if not folder or not boundaries.own_login_here(profile):
+        return None
+    key = quota_resume.login_key(folder)
+    for sub in subs_of('anthropic', folder):
+        if not quota_resume.login_matches(key, sub_key(sub)):
+            continue
+        saved = (plan_readings().get(plan_id(sub)) or {}).get('reading') or {}
+        aggregate = quota_resume.read_json(quota_resume.state() / 'subscription-aggregate.json', {}) or {}
+        native = quota_resume.read_json(quota_resume.reading_file(folder), {}) or {}
+        candidates = [cached_reading(sub), saved, aggregate.get(plan_id(sub)) or {},
+                      *quota_resume.matching_rows(native, key)]
+        windows = {}
+        # A short-only event must not erase a still-valid weekly limit. Each window
+        # keeps its newest existing event, all from this very plan and folder.
+        for row in sorted((r for r in candidates if fresh_reading(r)), key=lambda r: r['read_at']):
+            windows.update(row['windows'])
+        if window_reading(sub, windows).get('blocked'):
+            return 'claude profile %s is at its stop of %d%%' % (profile, stop_of(sub))
+    return None
+
+
 def machine_stop(provider: str, windows: dict, identity: dict | None = None) -> str | None:
     """Why the account a machine is signed in to takes no more agents, or None. `windows` is that machine's own live reading,
     `identity` its login. The worker order is one answer for the whole fleet, so it cannot say this. No reading answers None."""

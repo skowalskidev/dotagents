@@ -352,6 +352,7 @@ def place_worker_once(args, boundary):
         task = {'boundary': boundary, 'kind': 'general', 'size': getattr(args, 'job', None) or machine_allocator.job_size(args.brief),
                 'stage': 'native' if needs == 'macos' else 'all', 'priority': priority,
                 'setup': bool(getattr(args, 'setup', False)), 'worker_name': args.name, 'role': getattr(args, 'role', None)}
+        task['profile'] = getattr(args, 'placement_profile', None)
         replaced = os.environ.get('WORKER_SUCCEEDS')  # the terminal this one takes over from frees its place
         if replaced:
             source = (machine_allocator.machine_alias(data, replaced.split('/')[0]) if '/' in replaced
@@ -1484,6 +1485,7 @@ def launch_worker(args, run, sleep, placement, before_start):
         return 2, {'name': args.name, 'error': str(exc)}
     if getattr(args, 'boundary', None) and args.boundary != boundary:
         return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
+    args.placement_profile = boundaries.profile_of(expected_origin, args.cwd, ident)
     if placement is None:
         by_name(args)
         rc, pick, reason = place_worker(args, boundary)
