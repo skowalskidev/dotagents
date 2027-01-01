@@ -684,5 +684,140 @@ class PromptBudget(unittest.TestCase):
                 print("360 MiB index, cold/warm/contended milliseconds:", [round(t*1000, 1) for t in times])
 
 
+class CaptureStoreReads(unittest.TestCase):
+    """Disposable obligation-store repro; never reads a live project or inbox.
+
+    Server CPU repro: AGENT_PROMPT_REPRO_ROWS=27007 python3 bin/prompt_hook.test.py CaptureStoreReads
+    """
+    def setUp(self):
+        import obligations
+        self.ob = obligations
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name)
+        self.root = self.home / 'repo'
+        self.root.mkdir()
+        self.file = self.root / obligations.STORE
+        self.file.parent.mkdir()
+        count = int(os.environ.get('AGENT_PROMPT_REPRO_ROWS', '32'))
+        with self.file.open('w') as out:
+            for i in range(count):
+                out.write(json.dumps(dict(t='open', id='watch-' + str(i % 7), ts=i,
+                                          source='reply-watch', item='synthetic', owner='fixture')) + '\n')
+        for target, name, value in ((obligations.record_sync, 'fresh', None),
+                                    (obligations.record_sync, 'is_shared', False),
+                                    (obligations.record_sync, 'poke', False),
+                                    (obligations.record_sync.db, 'files', self.home / 'db')):
+            scope = patch.object(target, name, return_value=value)
+            scope.start()
+            self.addCleanup(scope.stop)
+        scope = patch.dict(os.environ, AGENT_IDENTITY_FILE=str(self.home / 'identity.json'))
+        scope.start()
+        self.addCleanup(scope.stop)
+
+    def test_seven_identical_reads_fold_once_and_next_message_reads_again(self):
+        ob = self.ob
+        started = time.process_time()
+        with patch.object(ob, 'store_rows', wraps=ob.store_rows) as reads:
+            with ob.capture_store_reads():
+                results = [ob.store_state(self.root) for _ in range(7)]
+                self.assertTrue(all(r == results[0] for r in results))
+                self.assertEqual(reads.call_count, 1)
+            with ob.capture_store_reads():
+                self.assertEqual(ob.store_state(self.root), results[0])
+                self.assertEqual(reads.call_count, 2)
+            ob.store_state(self.root)
+            self.assertEqual(reads.call_count, 3, 'outside capture every read remains fresh')
+        print('capture store reads: 7 -> 1 folds; total CPU %.3fs' % (time.process_time() - started))
+
+    def test_append_replace_truncate_and_store_add_are_seen_immediately(self):
+        ob = self.ob
+        with patch.object(ob.record_sync, 'ending', side_effect=lambda root, row: row), ob.capture_store_reads():
+            self.assertIn('watch-0', ob.store_state(self.root)[0])
+            ob.store_add(self.root, dict(t='close', id='watch-0', evidence='synthetic proof'))
+            self.assertEqual(ob.store_state(self.root)[0]['watch-0']['state'], 'closed')
+            with self.file.open('a') as out:
+                out.write(json.dumps(dict(t='block', id='watch-1', ts=999, why='synthetic')) + '\n')
+            self.assertEqual(ob.store_state(self.root)[0]['watch-1']['state'], 'blocked')
+            replacement = self.file.with_suffix('.replacement')
+            replacement.write_text(json.dumps(dict(t='open', id='new', ts=999)) + '\n')
+            os.replace(replacement, self.file)
+            self.assertEqual(set(ob.store_state(self.root)[0]), {'new'})
+            self.file.write_text('')
+            self.assertEqual(ob.store_state(self.root)[0], {})
+
+    def test_roots_and_nested_captures_keep_independent_entries(self):
+        ob = self.ob
+        other = self.home / 'second-repo'
+        second = other / ob.STORE
+        second.parent.mkdir(parents=True)
+        second.write_text(json.dumps(dict(t='open', id='second', ts=1)) + '\n')
+        with patch.object(ob, 'store_rows', wraps=ob.store_rows) as reads, ob.capture_store_reads():
+            self.assertIn('watch-0', ob.store_state(self.root)[0])
+            self.assertEqual(set(ob.store_state(other)[0]), {'second'})
+            with ob.capture_store_reads():
+                self.assertIn('watch-0', ob.store_state(self.root)[0])
+            ob.store_state(self.root)
+            ob.store_state(other)
+            self.assertEqual(reads.call_count, 3)
+
+    def test_load_trying_buffer_and_identity_changes_invalidate(self):
+        ob = self.ob
+        note = self.home / 'buffer.json'
+        buffer = self.home / 'buffer.read-obligations'
+        changing = [note.with_suffix('.load'), note.with_suffix('.trying'), buffer, self.home / 'identity.json']
+        rows = [dict(t='open', id='initial', ts=1)]
+        with patch.object(ob.record_sync, 'is_shared', return_value=True), \
+             patch.object(ob.record_sync, 'known', return_value=('fixture', 'fixture/repo')), \
+             patch.object(ob.record_sync, 'notes', return_value=note), \
+             patch.object(ob.record_sync, 'buffer_file', return_value=buffer), \
+             patch.object(ob.record_sync, 'kept_reports', return_value=set()), \
+             patch.object(ob, 'store_rows', side_effect=lambda root: list(rows)) as reads, ob.capture_store_reads():
+            self.assertEqual(set(ob.store_state(self.root)[0]), {'initial'})
+            for i, path in enumerate(changing):
+                rows.append(dict(t='open', id=str(i), ts=i))
+                path.write_text(str(i))
+                self.assertIn(str(i), ob.store_state(self.root)[0])
+                ob.store_state(self.root)
+            self.assertEqual(reads.call_count, 1 + len(changing))
+
+    def test_changes_during_fold_and_failed_reads_are_not_cached(self):
+        ob = self.ob
+        original = ob.store_rows
+        def changing(root):
+            result = original(root)
+            with self.file.open('a') as out:
+                out.write(json.dumps(dict(t='open', id='late', ts=999)) + '\n')
+            return result
+        with ob.capture_store_reads():
+            with patch.object(ob, 'store_rows', side_effect=changing):
+                self.assertNotIn('late', ob.store_state(self.root)[0])
+            self.assertIn('late', ob.store_state(self.root)[0])
+        with ob.capture_store_reads():
+            with patch.object(ob.record_sync, 'load', side_effect=OSError('synthetic read error')):
+                self.assertEqual(ob.store_state(self.root)[0], {})
+            self.assertIn('late', ob.store_state(self.root)[0])
+
+    def test_context_is_only_around_reply_watch_and_resets_after_errors(self):
+        ob = self.ob
+        import reply_watch
+        import typed_messages
+        scopes = []
+        def watch(payload):
+            scopes.append(ob._CAPTURE_STATES.get() is not None)
+            ob.store_state(self.root)
+            ob.store_state(self.root)
+            raise RuntimeError('synthetic capture failure')
+        with patch.dict(os.environ, AGENT_DELEGATED_WORKER='0'), \
+             patch.object(reply_watch, 'capture_prompt', side_effect=watch), \
+             patch.object(typed_messages, 'headless', return_value=True), \
+             patch.object(ob, 'store_rows', wraps=ob.store_rows) as reads:
+            for _ in range(2):
+                ob.capture_prompt(dict(hook_event_name='UserPromptSubmit', prompt='', cwd=str(self.root)))
+                self.assertIsNone(ob._CAPTURE_STATES.get())
+            self.assertEqual(scopes, [True, True])
+            self.assertEqual(reads.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -80,6 +80,7 @@ records each workflow step in an event history so a workflow runs to completion
 import argparse
 import collections
 import contextlib
+import contextvars
 import functools
 import hashlib
 import importlib.util
@@ -515,6 +516,10 @@ def store_rows(root, having=()):
     try:
         return placed(record_sync.load(root, "obligations", strict=False, having=having))
     except (OSError, ValueError):
+        cache = _CAPTURE_STATES.get()
+        if cache is not None:
+            cache.clear()
+            cache[None] = True  # never memoize a transient failed read as an empty store
         return []
 
 
@@ -720,6 +725,9 @@ def append_locked(root, row):
     if row.get('t') == 'open':
         row = shaped(row)
     row = record_sync.ending(root, row)  # an end that holds a key or names other work would never reach the other machines
+    cache = _CAPTURE_STATES.get()
+    if cache is not None:
+        cache.pop(str(Path(root).resolve()), None)
     record_sync.save(root, 'obligations', [json.dumps(row)])
     return row
 
@@ -2675,9 +2683,69 @@ def product_units_inputs(root, merged_prs, since, now):
     return landings
 
 
+_CAPTURE_STATES = contextvars.ContextVar('obligation_capture_states', default=None)
+
+
+@contextlib.contextmanager
+def capture_store_reads():
+    """Reuse identical reads only within this capture, never across messages.
+
+    A ContextVar keeps concurrent/nested captures independent. Only reply-watch's
+    membership and due readers share these snapshots; they do not mutate them.
+    """
+    token = _CAPTURE_STATES.set({})
+    try:
+        yield
+    finally:
+        _CAPTURE_STATES.reset(token)
+
+
+def _capture_store_mark(root):
+    # load() normally refreshes before reading its buffer. A hit must still do so,
+    # then inspect the mark: refresh may have replaced the buffer synchronously.
+    record_sync.fresh(root)
+    shared = record_sync.is_shared(root)
+    paths = [record_sync.path_of(root, 'obligations'), record_sync.db.files() / 'shared',
+             record_sync.db.files() / 'machine',
+             Path(os.environ.get('AGENT_IDENTITY_FILE') or record_sync.boundaries.IDENTITY)]
+    if shared:
+        profile, name = record_sync.known(str(root))
+        note = record_sync.notes(profile, name)
+        paths += [note, note.with_suffix('.load'), note.with_suffix('.trying'),
+                  record_sync.buffer_file(profile, name, 'obligations')]
+    def stamp(path):
+        try:
+            st = path.stat()
+            return str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+        except FileNotFoundError:
+            return str(path), None
+    return (record_sync.mark(root, 'obligations'), shared, tuple(map(stamp, paths)),
+            tuple(os.environ.get(key) for key in ('CONFIG_DB_HOME', 'CONFIG_DB_STATE', 'CONFIG_DB_MACHINE', 'AGENT_IDENTITY_FILE')))
+
+
 def store_state(root):
     """id -> open item, after close/block/supersede rows. A close or block may name an id or a #N thread."""
-    return state_of(store_rows(root), record_sync.kept_reports(root))
+    cache = _CAPTURE_STATES.get()
+    if cache is None:
+        return state_of(store_rows(root), record_sync.kept_reports(root))
+    key = str(Path(root).resolve())
+    try:
+        before = _capture_store_mark(root)
+    except (OSError, ValueError):
+        cache.pop(key, None)
+        return state_of(store_rows(root), record_sync.kept_reports(root))
+    if key in cache and cache[key][0] == before:
+        return cache[key][1]
+    cache.pop(None, None)
+    result = state_of(store_rows(root), record_sync.kept_reports(root))
+    # A write or buffer refresh during the fold makes it ineligible for reuse.
+    cache.pop(key, None)
+    try:
+        if not cache.pop(None, False) and _capture_store_mark(root) == before:
+            cache[key] = before, result
+    except (OSError, ValueError):
+        pass
+    return result
 
 
 # Each row of a merge, of its steps or of its deploy has an id that starts so; `"#` is a close or a block of a whole pull request.
@@ -6143,7 +6211,8 @@ def capture_prompt(payload):
     sid = str(payload.get("session_id") or "")
     try:
         import reply_watch  # a worker's report of a sent Slack ask opens the Orchestrator's reply watch
-        reply_watch.capture_prompt(payload)
+        with capture_store_reads():
+            reply_watch.capture_prompt(payload)
     except Exception:  # noqa: BLE001 - advisory capture never blocks prompt intake
         pass
     import typed_messages
