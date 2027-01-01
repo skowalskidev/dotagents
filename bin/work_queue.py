@@ -1386,12 +1386,12 @@ def other_agents(pinned, agent):
 
 def waits_for(machines, loads, ts):
     """judge(row) -> (the machines it could start on if they stood empty, what holds the row itself or ''). The same holds as
-    select(); an agent's pause and the quota are causes, not reasons to leave the row out."""
+    automatic selection; an agent's pause and the quota are causes, not reasons to leave the row out."""
     spent, fleet = lru_cache(maxsize=None)(provider_hold), list(machines.values())
     stopped = bool(paused())
 
     def judge(row):
-        if not alloc.startable(row):
+        if not automatic_start(row) or not alloc.startable(row):
             return set(), ''
         row = dict(row)
         task, pinned, agent, reason = own_hold(row, ts)
@@ -1494,13 +1494,18 @@ def left_claim(row, ts=None):
             and (now_ts() if ts is None else ts) - (row.get('started_at') or 0) >= HAND_CLAIM_S)
 
 
+def automatic_start(row):
+    """A project pass can start this row; a stalled follow-up stays for its worker. Manual selection is separate."""
+    return not row.get('stalled_followup')
+
+
 def pass_starts(watched):
     """row -> True when the watch's own pass starts it: a new start in the project it watches (`watched`, '' for no watch). A pass never offers
     a stalled worker's follow-up, so that one is still handed out."""
     if not watched:
         return None
     project = project_key(watched)
-    return lambda row: not row.get('stalled_followup') and (row_project(row) or (project_key(row['cwd']) if row.get('cwd') else None)) == project
+    return lambda row: automatic_start(row) and (row_project(row) or (project_key(row['cwd']) if row.get('cwd') else None)) == project
 
 
 def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, loads=None, hold=None, reserve=True, candidates=None,
@@ -4733,7 +4738,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
     eligible = [r for r in existing if r.get('boundary') in (None, boundary) and (
                 r.get('state') == 'paused' and r.get('rested') and r.get('worker') in at_rest and ts - r['rested'] >= HAND_CLAIM_S or
                 r.get('state') == 'queued' and not r.get('refilled')
-                and not r.get('source_id') and not follows_up(r, leads) and not r.get('stalled_followup')
+                and not r.get('source_id') and not follows_up(r, leads) and automatic_start(r)
                 and not ob_row(r))]
     added = []
     def offer(key, label, brief, generation, constraints, owner=None):

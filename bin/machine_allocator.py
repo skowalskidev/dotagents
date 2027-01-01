@@ -3175,7 +3175,8 @@ def observed_eligible(name, pending, machines, loads, ts, project, root, deadlin
     provider_check = lru_cache(maxsize=None)(work_queue.provider_hold)
     candidates = []
     for row in pending:
-        if row.get('discovery_hold') or row.get('constraints_pending') or row.get('machine') not in (None, name):
+        if (not work_queue.automatic_start(row) or row.get('discovery_hold') or row.get('constraints_pending')
+                or row.get('machine') not in (None, name)):
             # These ordinary hard holds never need provider, origin or PR-cache I/O.
             continue
         if time.monotonic() >= deadline:
@@ -3187,7 +3188,7 @@ def observed_eligible(name, pending, machines, loads, ts, project, root, deadlin
         if choice is not None:
             candidates.append(row)
     wanted = {id(r) for r in candidates}
-    candidates += [r for r in counted if id(r) not in wanted]
+    candidates += [r for r in counted if work_queue.automatic_start(r) and id(r) not in wanted]
     if not candidates:
         return dict(eligible=0, eligible_ids=[], eligible_here=0, **(dict(placed=set()) if counted else {}))
 

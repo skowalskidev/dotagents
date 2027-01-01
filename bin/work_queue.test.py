@@ -2787,6 +2787,30 @@ class SourceSettlesRow(unittest.TestCase):
         return wq.discover_event_work(rows, self.row['cwd'], wq.project_key(self.row['cwd']), 'work', prs, items,
                                       list(terms), self.NOW)
 
+    def test_automatic_followup_rule_keeps_manual_selection_and_stale_text_separate(self):
+        project = wq.project_key(self.row['cwd'])
+        followup = dict(row('fixture follow-up'), cwd=self.row['cwd'], project_key=project,
+                        stalled_followup=True, owner='box/t77')
+        ordinary = dict(followup, label='ordinary', stalled_followup=False, owner=None,
+                        left_out='its owner box/t77 goes on with it')
+        manual = dict(ordinary, label='manual', auto_launch=True)
+        rows = [followup, ordinary, manual]
+        eligible, added = self.discover(rows, [], [])
+        self.assertEqual((eligible, added), ([ordinary, manual], []))
+        starts = wq.pass_starts(self.row['cwd'])
+        self.assertEqual([starts(r) for r in rows], [False, True, True])
+        why = 'its owner box/t77 goes on with it'
+        self.assertEqual(wq.left_out(rows, eligible, lambda r: True, 'work', set()), {why:[followup['label']]})
+        self.assertIn(why, wq.left_out_line(rows))
+        # The general selector still serves an explicit/manual request for that follow-up.
+        with patch.object(wq, 'known_prs', return_value={}), \
+             patch.object(wq, 'by_value', return_value=[(followup, (), '')]), \
+             patch.object(wq, 'own_hold', return_value=(dict(agent='codex', platform='linux'), 'codex', 'codex', None)), \
+             patch.object(wq.alloc, 'queued_placement', return_value=dict(placements=[dict(machine='box')])), \
+             patch.object(wq, 'log_held'):
+            selected, _, _ = wq.select([followup], MACHINES, {}, self.NOW, holds=[], provider_check=lambda a: False)
+        self.assertIs(selected, followup)
+
     def test_failed_pr_read_holds_pr_rows_only(self):
         ask = dict(id='ask1', state='open', owner='t1', kind='self', status='overdue', item='APP-7: Compare vendors', next='Report',
                    since=self.NOW - 60)

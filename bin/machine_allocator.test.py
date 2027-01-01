@@ -1779,6 +1779,29 @@ class MeasuredCpuPlacement(unittest.TestCase):
             def waits():
                 v = sample()['balancer/box']['values']
                 return v.get('waiting'), v.get('held_by')
+            # A stalled follow-up remains visible, but an automatic pass never offers it.
+            # Replacement identities and old display text cannot change that rule.
+            for identity in ('fixture/old', 'fixture/replacement'):
+                followup = dict(ready[0], label=identity, source_id=identity, stalled_followup=True,
+                                owner='box/t77', left_out='its owner box/t77 goes on with it')
+                parked.write_text(json.dumps([followup]))
+                saved = parked.read_text()
+                with mock.patch.object(work_queue, 'checkout_origins') as unused:
+                    readings = sample()
+                    self.assertEqual(readings['queue']['values']['queued'], 1)
+                    values = readings['balancer/box']['values']
+                    self.assertEqual((values['eligible'], values['eligible_ids'], values['eligible_here'], values['waiting']),
+                                     (0, [], 0, 0))
+                    self.assertEqual(readings['fleet']['values']['room_beside_work'], [])
+                    unused.assert_not_called()
+                self.assertEqual(parked.read_text(), saved, 'observation preserves the follow-up and its reason')
+                ordinary = dict(ready[1], left_out=followup['left_out'])
+                manual = dict(ready[2], auto_launch=True)
+                parked.write_text(json.dumps([followup, ordinary, manual]))
+                values = sample()['balancer/box']['values']
+                self.assertEqual((values['eligible'], values['waiting']), (2, 2))
+                self.assertEqual(set(values['eligible_ids']), {alloc.observed_task_key(r) for r in (ordinary, manual)})
+            parked.write_text(json.dumps(ready[:3] + refused + [big]))
             self.assertEqual(waits(), (3, 'nothing: it has room and the queue has not started them'))
             with mock.patch.object(work_queue, 'paused', return_value='paused until later'), \
                  mock.patch.object(work_queue, 'pause_owner', return_value='pause by t9'):
@@ -1945,8 +1968,8 @@ class MeasuredCpuPlacement(unittest.TestCase):
             root = Path(d)
             subprocess.run(['git','init','-q',d],check=True)
             subprocess.run(['git','-C',d,'remote','add','origin','fixture:source'],check=True)
-            # Git resolves every existing nested directory to its real checkout. A missing
-            # exact checkout can use the root only for the ordinary stalled follow-up.
+            # Git resolves every existing nested directory to its real checkout. A stalled
+            # follow-up's manual root fallback is not automatic work for this observer.
             rows = []
             for i in range(137):
                 cwd = root / f"directory {i} '"
@@ -1968,10 +1991,24 @@ class MeasuredCpuPlacement(unittest.TestCase):
                  mock.patch.object(worker_launch,'remote_home',return_value=str(Path.home())) as home, \
                  mock.patch.object(subprocess,'run',side_effect=transport):
                 result = alloc.observed_eligible('box',rows,{'box':LINUX},loads,time.time(),None,root,time.monotonic()+35)
-            self.assertEqual(result['eligible'], 138)
+            self.assertEqual(result['eligible'], 137)
             self.assertEqual(len(remote_batches), 1)
-            self.assertEqual(len(remote_batches[0]), 139)
+            self.assertEqual(len(remote_batches[0]), 138)
             self.assertEqual((target.call_count,home.call_count),(1,1))
+            self.assertEqual(work_queue.checkout_paths(rows[-1], LINUX, {'box':LINUX}, str),
+                             [(str(root/'absent'), False), (d, True)], 'manual checkout fallback remains available')
+
+    def test_followup_is_not_observed_even_when_passed_as_counted(self):
+        import work_queue
+        followup = dict(label='fixture follow-up', cwd='/fixture', stalled_followup=True)
+        with mock.patch.object(alloc, '_held', return_value=[]), \
+             mock.patch.object(work_queue, 'select') as select, \
+             mock.patch.object(work_queue, 'checkout_origins') as origins:
+            result = alloc.observed_eligible('box', [followup], {'box':LINUX}, {}, 100, None,
+                                             Path('/fixture'), time.monotonic()+35, [followup])
+        self.assertEqual(result, dict(eligible=0, eligible_ids=[], eligible_here=0, placed=set()))
+        select.assert_not_called()
+        origins.assert_not_called()
 
     def test_checkout_batch_bounds_remote_git_after_reader_loss(self):
         import shlex
