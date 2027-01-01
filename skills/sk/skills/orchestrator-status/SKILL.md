@@ -9,11 +9,16 @@ Any chat, any machine, no role needed. For `/sk:orchestrator-status` typed by Si
 
 1. Run `python3 ~/.agents/bin/overview.py` in the project's folder. It takes about a second and opens no chat.
 2. Make its print your reply, whole, unchanged and first: each PR he can answer now as one question with our pick and its reply words, one line with
-   all our picks, what he answered already, then the rest. Simon, 2026-12-31: "questions and answers from for ones still need merging ...
+   all our picks, what he answered already, then the rest. It also prints today's Bangkok questions about still-open subjects, each human
+   question verbatim and the latest full final answer separately. Messages answered together share one answer. Commands, intermediate replies,
+   earlier days and full history stay on the linked page; never paste an earlier status inside the next one. Open subjects include open PRs
+   and open asks without a PR. A later correction replaces the earlier answer in chat. Simon, 2026-12-31: "questions and answers from for ones still need merging ...
    /sk:orchestrator-status should display those and it still doesnt". Below it each open question to him that has no PR, with its reply words
    (the rows of `python3 ~/.agents/bin/obligations.py open` that `simon` owns; Simon, 2026-12-28: "the needs you section should not only
    have things which have PRs"), then the first rows of `priorities.py --top 5`, then what he asked besides, in a line or two. DON'T rebuild, shorten or
    regroup it, and never write a PR list by hand.
+   Recovery of this session's native image-led or long messages runs automatically for display after session, project and profile verification;
+   it changes no order or approval and uploads no recovered local text. Do not ask for a second command to recover today's questions.
 3. A line is wrong or has no recommendation: say so in one line, and the lead who owns that PR writes the fact it lacks, never a state:
    `overview.py pick <n> merge|wait|close|his --member "<what a member gets>" --why "<why>" [--holds "<the one thing>" --until 21:15] [--look "<name> = <picture>"] [--rank money|member|inside]`
    (`his` takes `--ask`, one `--option "<reply words> = <effect>"` each and `--ours`; `overview.py -h`). While only tests, a second look or the join of main are
@@ -26,7 +31,9 @@ Any chat, any machine, no role needed. For `/sk:orchestrator-status` typed by Si
    A question you put to him in a reply (one row or paragraph per PR, a question mark, `merge 12` or `close 12` in code marks, our pick bold or in a "My pick"
    column, the picture linked beside it) comes onto the status by itself.
 
-TEST: the reply of a status turn opens with the print of that turn's run, and each open PR of his stands in it once.
+TEST: the reply of a status turn opens with that turn's command output; each open PR appears once, today's still-open human questions and their
+latest actual answers remain separate and verbatim, and shared answers appear once. Full history stays on the page. Synthetic coverage:
+`python3 ~/.agents/bin/overview.test.py` and the collector's tests. A private preview calls the worktree's renderer without committing private text.
 
 # Be the orchestrator
 

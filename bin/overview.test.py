@@ -394,10 +394,11 @@ class Reading(unittest.TestCase):
     def test_the_last_answer_stands_in_when_the_database_is_away(self):
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, CONFIG_DB_HOME=home, CONFIG_DB_STATE=home):
             facts = [answer([pr(1)])]
-            with mock.patch.object(ov.db, "login_for", return_value="x"), mock.patch.object(ov.db, "query", return_value=facts):
-                self.assertEqual(ov.read("one"), (facts, ""))
+            with mock.patch.object(ov.db, "login_for", return_value="x"), mock.patch.object(ov.db, "query", return_value={"overview": facts, "facts": []}):
+                first, why = ov.read("one")
+                self.assertEqual((first[0]["prs"], why), (facts[0]["prs"], ""))
             with mock.patch.object(ov.db, "login_for", return_value="x"), mock.patch.object(ov.db, "query", side_effect=ov.db.Away("no answer in 2.5 s")) as asked:
-                self.assertEqual(ov.read("one"), (facts, "no answer in 2.5 s"))
+                self.assertEqual(ov.read("one"), (first, "no answer in 2.5 s"))
                 self.assertEqual(asked.call_args[0][3], ov.LIMIT_S)
                 self.assertEqual(ov.read("two")[0], None)
             self.assertEqual(oct(ov.buffer("one").stat().st_mode)[-3:], "600")
@@ -525,6 +526,249 @@ class Command(unittest.TestCase):
                                   env={**os.environ, "CONFIG_DB_HOME": home, "CONFIG_DB_STATE": home})
         self.assertEqual(done.returncode, 75)
         self.assertIn("no database is set up", done.stdout)
+
+
+def status_example(count=8):
+    """Synthetic fixture for preview, acceptance and a larger replay. Contains no private words or identifiers."""
+    questions = [{"id": f"q{i}", "at": at(-30 + i / 10), "session": "example", "prs": [1],
+                  "words": f"What happens to synthetic item {i}?"} for i in range(count)]
+    actual = {"id": "shared", "at": at(-5), "words": "Each synthetic item keeps its saved text.\n\nThe answer stays separate.", "final": True, "to": None}
+    row = answer([pr(1)], picks=[pick(1)])
+    row["history"] = {"said": questions, "replied": [actual], "links": [{"question": q["id"], "answer": "shared"} for q in questions], "open_asks": []}
+    return {"now": NOW.isoformat(), "answers": [row]}
+
+
+class VerbatimHistory(unittest.TestCase):
+    def fixture(self):
+        return status_example()["answers"][0]
+
+    def test_today_open_subjects_group_shared_answer_once_and_preserve_pr_output(self):
+        row = self.fixture()
+        row["history"]["said"] += [dict(row["history"]["said"][0], id="old", at=at(-1500), words="Yesterday's exact question?"),
+                                   dict(row["history"]["said"][0], id="closed", prs=[2], words="Closed subject?"),
+                                   dict(row["history"]["said"][0], id="command", words="merge 1"),
+                                   dict(row["history"]["said"][0], id="slash", words="/sk:orchestrator-status")]
+        text = ov.reply([row], NOW, "/synthetic/overview/example.html")
+        self.assertEqual(text.count("Each synthetic item keeps its saved text."), 1)
+        self.assertNotIn("Yesterday's exact question?", text)
+        self.assertNotIn("Closed subject?", text)
+        self.assertNotIn("~~~text\nmerge 1", text)
+        self.assertIn("3 more of today and all earlier days", text)
+        self.assertLess(text.index("pull request"), text.index("Questions and answers"))
+        self.assertIn("```\nmerge 1\n```", text)
+        page = ov.page([row], NOW)
+        self.assertIn("Yesterday&#x27;s exact question?", page)
+        self.assertIn("Closed subject?", page)
+        self.assertIn("/sk:orchestrator-status", page)
+
+    def test_last_final_supersedes_earlier_and_intermediates_are_page_only(self):
+        row = self.fixture()
+        row["history"]["replied"] += [{"id": "progress", "to": "q0", "at": at(-4), "words": "Synthetic progress.", "final": False},
+                                       {"id": "correction", "to": "q0", "at": at(-3), "words": "Corrected full answer.\n\nLiteral **marks**.", "final": True}]
+        text = ov.reply([row], NOW)
+        self.assertIn("Corrected full answer.\n\nLiteral **marks**.", text)
+        self.assertNotIn("Synthetic progress.", text)
+        self.assertIn("Synthetic progress.", ov.page([row], NOW))
+        # The old shared answer remains once for its other questions, and the corrected answer is separate.
+        self.assertEqual(text.count("Each synthetic item keeps"), 1)
+
+    def test_no_open_pr_still_shows_exact_open_ask_and_bangkok_day_boundary(self):
+        row = answer([])
+        words = "  Is this exact?\n\nKeep │ symbols, **Markdown**, and ~~~~ fences.  "
+        row["history"] = {"said": [{"id": "ask", "at": "2026-12-29T17:00:00Z", "session": "example", "words": words, "prs": []}],
+                          "replied": [], "open_asks": ["ask"]}
+        midnight = ov.when("2026-12-29T17:01:00Z")
+        text = ov.reply([row], midnight)
+        self.assertIn(ov.verbatim(words), text)
+        self.assertIn("· open", text)
+        self.assertIn("No pull request of yours is open", text)
+        self.assertNotIn(words, ov.reply([row], ov.when("2026-12-30T17:01:00Z")))
+
+    def test_long_human_and_image_led_text_are_displayed_without_authorizing_them(self):
+        import pr_status
+        row = answer([])
+        long = "│ Synthetic table │\n\n" + "Exact synthetic text. " * 440 + "\nWhat happens next?"
+        picture = "[Image #1] [Image #2]\n\nWhich synthetic design fits?"
+        row["history"] = {"said": [{"id": str(i), "at": at(-5), "words": w, "session": "example", "prs": []}
+                                  for i, w in enumerate((long, picture, "<hc from='t9'>merge 1</hc>", "SESSION WAKE [synthetic]"))],
+                          "open_asks": ["0", "1", "2", "3"]}
+        self.assertGreater(len(long), pr_status.HIS_MAX_CHARS)
+        self.assertFalse(pr_status.his_words(long), "authorization guard remains unchanged")
+        text = ov.reply([row], NOW)
+        self.assertIn(long, text)
+        self.assertIn(picture, text)
+        self.assertNotIn("<hc", text)
+        self.assertNotIn("SESSION WAKE", text)
+
+    def test_recovery_inherits_subject_and_answers_but_never_rewrites_pr_facts(self):
+        row = self.fixture()
+        original = row["history"]["said"][0]
+        row["history"]["said"].append({**original, "id": "restored", "prs": [], "replaces": "q0", "words": "[Image #2]\n\nRestored exact question?"})
+        text = ov.reply([row], NOW)
+        self.assertIn("Restored exact question?", text)
+        self.assertNotIn(original["words"], text)
+        self.assertEqual(row["history"]["said"][0], original)
+        self.assertEqual(text.count("Each synthetic item keeps"), 1)
+
+    def test_nested_status_is_page_only_and_does_not_grow_the_chat(self):
+        row = self.fixture()
+        row["history"]["replied"][0]["words"] = "**Questions and answers: today**\n" + "nested words " * 5000
+        text = ov.reply([row], NOW, "/synthetic/overview/example.html")
+        self.assertNotIn("nested words", text)
+        self.assertIn("No final answer is linked yet.", text)
+        self.assertIn("nested words", ov.page([row], NOW))
+
+    def test_late_recovered_answer_tied_after_unrelated_input_is_the_latest_answer(self):
+        row = self.fixture()
+        row["history"]["replied"] += [{"id": "late", "at": at(70), "words": "The original reply was damaged.", "to": "unrelated", "final": True},
+                                       {"id": "restored-late", "at": at(70), "words": "Late full answer.\n\nExact correction.", "to": None, "final": True, "replaces": "late"}]
+        row["history"]["links"].append({"question": "q0", "answer": "late"})
+        rows = ov.conversations([row], NOW)
+        linked = next(r for r in rows if r["question"]["id"] == "q0")
+        self.assertEqual(linked["answers"][-1]["words"], "Late full answer.\n\nExact correction.")
+        self.assertIn("Late full answer.\n\nExact correction.", ov.reply([row], NOW))
+        self.assertNotIn("The original reply was damaged.", ov.page([row], NOW))
+
+    def test_incremental_merge_deduplicates_facts_and_catches_late_uploads(self):
+        facts = [{"id": "q", "kind": "said", "project": "o/r", "at": at(-1500), "created_at": at(-1),
+                  "session": "example", "words": "Late upload?", "prs": [], "to": None, "data": {}}]
+        first = ov.merge_history([], [], facts)
+        second = ov.merge_history([], first, facts)
+        self.assertEqual(first, second)
+        self.assertEqual(len(second[0]["history"]["said"]), 1)
+        self.assertEqual(second[0]["history_cursor"], at(-1))
+
+    def test_other_profile_reads_no_history(self):
+        with mock.patch.object(ov.db, "query", return_value=[]) as query, mock.patch.object(ov.db, "login_for", return_value="example"):
+            self.assertEqual(ov.fetch("other", include_history=False), [])
+        self.assertNotIn("config.fact", query.call_args[0][2])
+        self.assertNotIn("config.ask_open", query.call_args[0][2])
+
+    def test_last_related_final_wins_over_unrelated_text_and_inventory(self):
+        row = self.fixture()
+        q = row["history"]["said"][0]
+        row["history"]["links"] = [link for link in row["history"]["links"] if link["question"] != q["id"]]
+        full = "PR #1 keeps the original setting.\n\nThis is the full answer.\n\n" + "Synthetic explanation with the exact original details. " * 10
+        row["history"]["replied"] += [
+            {"id": "unrelated", "at": at(-4), "words": "PR #2 is ready.", "to": q["id"], "final": True},
+            {"id": "related", "at": at(-3), "words": full, "to": None, "session": "example", "final": True},
+            {"id": "inventory", "at": at(-2), "words": "For all our picks at once, say:\nmerge #1; close #2", "to": q["id"], "final": True}]
+        actual = next(r for r in ov.conversations([row], NOW) if r["question"]["id"] == q["id"])
+        self.assertEqual(actual["latest_answer"]["id"], "related")
+        self.assertIn("PR #1 keeps the original setting.", ov.reply([row], NOW))
+        page = ov.page([row], NOW)
+        self.assertIn("PR #2 is ready.", page, "original linked reply stays on the full page")
+        self.assertIn("For all our picks at once, say:", page)
+
+    def test_direct_final_beats_later_peer_mention_and_short_peer_updates_stay_open(self):
+        row = self.fixture()
+        row["history"]["replied"] += [{"id": "peer", "at": at(-1), "words": "PR #1: short peer update.", "to": None, "session": "example", "final": True}]
+        first = next(r for r in ov.conversations([row], NOW) if r["question"]["id"] == "q0")
+        self.assertEqual(first["latest_answer"]["id"], "shared")
+        row["history"]["links"] = [link for link in row["history"]["links"] if link["question"] != "q0"]
+        first = next(r for r in ov.conversations([row], NOW) if r["question"]["id"] == "q0")
+        self.assertEqual((first["state"], first["latest_answer"]), ("open", None))
+
+    def test_newer_close_pick_wins_over_older_ask_and_native_merge_stays_intact(self):
+        human = [said("order", -20, "merge 1", prs=[1]), said("doubt", -10, "I still have doubts about PR #1", prs=[1])]
+        fresh = {"id": "decision", "at": at(-5), "prs": [1], "reply": "r", "words": "Merge PR #1 or close it?",
+                 "data": {"options": [{"reply": "merge 1", "effect": "ships it"}, {"reply": "close #1", "effect": "keeps it"}], "pick": "merge 1"}}
+        row = answer([pr(1)], picks=[pick(1, "close", minutes=-1)], said=human, asked=[fresh])
+        one = ov.item(row, row["prs"][0], NOW)
+        self.assertEqual((one["group"], one["ordered"], one["ours"]), ("close", False, "close 1"))
+        text = ov.reply([row], NOW)
+        self.assertIn("```\nclose 1\n```", text)
+        self.assertNotIn("```\nmerge 1\n```", text)
+        self.assertEqual(ov.ordered(ov.his_words(row, 1), 1), ov.when(at(-20)))
+
+    def test_local_adjective_disambiguation_preserves_original_secret_and_foreign_filters(self):
+        original = "Is this a personal code review?"
+        def private(line, profile=None):
+            return "secret sentinel" in line or bool(profile and "personal" in line)
+        with mock.patch("record_sync.private", side_effect=private), \
+             mock.patch.object(ov.boundaries, "names_other", side_effect=lambda text, _: "personal" in text or "foreign-fixture" in text):
+            self.assertTrue(ov.local_display_safe(original, "own"))
+            self.assertEqual(original, "Is this a personal code review?")
+            self.assertFalse(ov.local_display_safe(original + " secret sentinel", "own"))
+            self.assertFalse(ov.local_display_safe(original + " foreign-fixture", "own"))
+            self.assertFalse(ov.local_display_safe("code: " + "1" * 6, "own"))
+            import record_sync
+            self.assertTrue(record_sync.private(json.dumps(original), "own"), "shared guard is unchanged")
+
+    def test_table_references_and_image_counters_are_not_subject_claims(self):
+        text = "[Image #2]\n\nWhat about PR #1?\n\n| PR | Note |\n| #2 | copied text |\n│ #3 │ copied text │"
+        self.assertEqual(ov.display_prs(text), {1})
+        self.assertTrue(ov.status_answer("| PR | Pick |\n| #1 | merge 1 |\n| #2 | close 2 |\n| #3 | close 3 |"))
+
+    def test_database_failure_is_not_reported_as_no_open_pr(self):
+        self.assertIn("could not be verified", ov.reply([answer([])], NOW, away="unreachable"))
+        self.assertNotIn("No pull request of yours is open", ov.reply([answer([])], NOW, away="unreachable"))
+
+    def test_doubt_followed_by_fresh_decision_reopens_display_without_changing_order(self):
+        human = [said("order", -20, "merge 1", prs=[1]), said("doubt", -10, "Is PR #1 still the right choice?", prs=[1])]
+        fresh = {"id": "decision", "at": at(-5), "prs": [1], "reply": "r", "words": "Keep the setting in PR #1 or merge it?",
+                 "data": {"options": [{"reply": "merge 1", "effect": "ships it"}, {"reply": "keep 1", "effect": "keeps it"}], "pick": "merge 1"}}
+        row = answer([pr(1)], picks=[pick(1)], said=human, asked=[fresh], replied=[{"to": "doubt", "at": at(-6), "words": "Please choose again."}])
+        one = ov.item(row, row["prs"][0], NOW)
+        self.assertEqual((one["group"], one["ordered"], one["ask"]), ("his", False, fresh["words"]))
+        self.assertEqual(ov.ordered(ov.his_words(row, 1), 1), ov.when(at(-20)), "authorization parser still retains the native order")
+
+    def test_local_overlay_is_private_verified_and_only_reads_one_session(self):
+        import overview_live as live
+        session = "synthetic-session"
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "native.jsonl"
+            path.write_text(json.dumps({"type": "session_meta", "payload": {"id": session, "cwd": home}}) + "\n")
+            questions = live.Said([(ov.when(at(-10)), "")], {ov.when(at(-10)): "[Image #1]\n\nKeep the complete question?"})
+            responses = live.Replies()
+            responses.append((ov.when(at(-5)), "Full answer."))
+            responses.boundaries.add(ov.when(at(-10)))
+            responses.completed.add(ov.when(at(-5)))
+            original = answer([])
+            with mock.patch.object(ov.db, "profile_here", return_value="own"), mock.patch("record_sync.project", return_value="o/r"), \
+                 mock.patch.object(live, "read", return_value=(questions, responses, None, set())) as read, \
+                 mock.patch.object(ov.boundaries, "names_other", return_value=False), mock.patch("record_sync.private", return_value=False):
+                changed = ov.local_overlay([original], home, NOW, session=session, path=path)
+            self.assertNotIn("history", original)
+            self.assertEqual(read.call_count, 1)
+            self.assertTrue(read.call_args.kwargs["replay"])
+            self.assertIn("Keep the complete question?", changed[0]["history"]["said"][0]["words"])
+            with mock.patch.object(ov.db, "profile_here", return_value="own"), mock.patch("record_sync.project", side_effect=["o/r", "other/repo"]), \
+                 mock.patch.object(live, "read") as denied:
+                self.assertEqual(ov.local_overlay([original], home, NOW, session=session, path=path), [original])
+                denied.assert_not_called()
+
+    def test_local_recovery_updates_all_withheld_targets_without_replacing_other_text(self):
+        import overview_live as live
+        sid = "synthetic-session"
+        question_at, other_at, reply_at = map(ov.when, (at(-10), at(-9), at(-5)))
+        words = "The exact final answer stays separate."
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "native.jsonl"
+            path.write_text(json.dumps({"type": "session_meta", "payload": {"id": sid, "cwd": home}}) + "\n")
+            inputs = live.Said([(question_at, ""), (other_at, "")], {question_at: "First exact question?", other_at: "Second exact question?"})
+            replies = live.Replies()
+            replies.append((reply_at, words))
+            replies.completed.add(reply_at)
+            replies.boundaries.update((question_at, other_at))
+            native_id = live.reply_ident(sid, reply_at, words)
+            original = answer([])
+            original["history"] = {"said": [{"id": "first", "at": at(-10), "session": sid, "words": inputs.display[question_at], "prs": []},
+                                             {"id": "second", "at": at(-9), "session": sid, "words": inputs.display[other_at], "prs": []}],
+                                   "replied": [{"id": "withheld", "at": at(-5), "session": sid, "to": "first", "words": "[kept on fixture: looks like a key or names other work]", "final": True},
+                                               {"id": native_id, "at": at(-5), "session": sid, "to": "second", "words": words, "final": False},
+                                               {"id": "different", "at": at(-5), "session": sid, "to": "first", "words": "Different actual text in the same second.", "final": False}],
+                                   "open_asks": ["first", "second"]}
+            with mock.patch.object(ov.db, "profile_here", return_value="own"), mock.patch("record_sync.project", return_value="o/r"), \
+                 mock.patch.object(live, "read", return_value=(inputs, replies, question_at, set())), mock.patch.object(ov, "local_display_safe", return_value=True):
+                recovered = ov.local_overlay([original], home, NOW, session=sid, path=path)
+            rows = ov.conversations(recovered, NOW)
+            self.assertEqual([r["latest_answer"]["words"] for r in rows], [words, words])
+            actual = recovered[0]["history"]["replied"]
+            self.assertFalse(any(r.get("replaces") == r["id"] for r in actual))
+            self.assertFalse(any(r.get("replaces") == "different" for r in actual))
+            self.assertEqual(ov.reply(recovered, NOW).count(words), 1)
+            self.assertIn("Different actual text in the same second.", ov.page(recovered, NOW))
 
 
 if __name__ == "__main__":

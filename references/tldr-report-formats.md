@@ -1006,8 +1006,19 @@ quickly make decisions on which ones to merge", and "it should be able to fetch 
 raw facts from the database and works the rest out: first each PR he can answer now, as one question with our pick, the other reply words and one
 reason, then one line that gives all our picks, then what he answered already in one line, then the rest, each open PR of his once. He can answer as
 soon as its lead has a pick or a reply of ours asked him, also while the last tests run. Each question carries all he decides from: the PR, what a member
-gets, our pick and why, and the picture itself, for a look one sheet with today's screen and every option side by side. Behind it a page has before and after, pictures, every message he
-typed about each PR, whole and oldest first, with the answer he got ("I want the verbatim questions and answers"), and the open question with its options.
+gets, our pick and why, and the picture itself, for a look one sheet with today's screen and every option side by side. After the PR sections,
+the command prints today's questions in Bangkok whose subjects remain open (an open PR or open ask), each human question verbatim and its last
+full final answer separately. Messages answered together share one answer; a later correction supersedes the earlier answer in chat. Typed commands,
+bare merge orders, intermediate replies and earlier days remain on the full-history page, with one line linking the additional questions.
+Never nest a previous status inside the next one. The page keeps complete verbatim words, before and after, pictures and the open decision's options.
+History belongs only to the requested profile even when the PR inventory includes another profile. Collector recovery appends hook-proven display-only replacements, preserving the
+immutable original and keeping corrected display text out of the PR/order parser.
+Normal status also overlays the current native session's recovered words in memory, after verifying its session, project and profile and applying
+the secret and profile filters again. It reads only that session and never serializes the recovered text to a shared cache. Unknown attribution
+stays open. Prefer a direct answer to the human input. Only when none is relevant may a substantive same-session reply naming the same PR stand in;
+exclude inventories, short peer updates and answers directly tied to a different subject. Generated status inventories never match every PR they list.
+A newer human doubt followed by a fresh decision question reopens presentation without changing the original order or any guard; a newer close
+recommendation wins over a stale merge recommendation on the older ask.
 **DO say what a lead has not judged as our own guess with its reason,** never a blank. A recommendation older than the PR's newest commit stays out of
 the line to paste until its lead looks again (`overview.py pick`). A conflict with main is ours to end before we recommend the merge, never a step of his.
 **DON'T rebuild, shorten or regroup it by hand.** A wrong line: say so under it and write the fact it lacks. DON'T write generic questions of your own.

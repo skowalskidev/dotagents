@@ -60,7 +60,7 @@ OTHER_SIZE = re.compile(r"\b320\b|\bsmall|\bdesktop\b|\bdark\b|\bwebkit\b", re.I
 # A merge can be asked while tests, a second look or the join of main are left. While one of these is left he would answer about another version.
 UNBUILT = re.compile(r"\b(?:pictures?|videos?|screenshots?|sizes?|(?:re)?buil[dt]\w*|chang\w+|fix\w*|repairs?|designs?|copy|texts?)\b", re.I)
 NOT_TO_HIM = re.compile(r"\b(?:Simon|[Hh]e|[Hh]im|[Hh]is|Orchestrator|SHIP|gate PASS)\b")
-READ = "select coalesce(json_agg(config.overview(p.project)), '[]') from (select distinct project from config.pr where state = 'OPEN') p;"
+READ = "select coalesce(json_agg(config.overview(p.project)), '[]') from (select distinct project from config.pr where state = 'OPEN') p"
 PICTURE = re.compile(r'!\[([^\]]*)\]\((https://[^)\s]+)\)|<img\b[^>]*?\bsrc="(https://[^"]+)"[^>]*', re.I)
 VIDEO = re.compile(r"^\s*https://github\.com/user-attachments/assets/\S+\s*$|https://[^\s)\"'>]+\.(?:mp4|mov|webm)\b|<video\b", re.I | re.M)
 SCREEN = r"\.(?:tsx|jsx|vue|svelte|css|scss|html|swift|kt|xib|storyboard|strings|xcstrings)$|(?:^|/)(?:locales?|i18n|ui-text)/"  # a project's own: `screens` in its registry entry
@@ -239,19 +239,70 @@ def buffer(profile):
     return db.private(db.waiting_room(profile), "overview") / "last.json"
 
 
-def fetch(profile, limit_s=LIMIT_S):
-    answers = db.query(profile, db.login_for(profile), READ, limit_s)
+def fetch(profile, limit_s=LIMIT_S, include_history=True):
+    if not include_history:
+        return db.query(profile, db.login_for(profile), READ + ";", limit_s)
+    try:
+        previous = json.loads(buffer(profile).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = []
+    # created_at, rather than the message's time, also catches late hook uploads. An inclusive cursor deduplicates ties by UUID.
+    cursor = max((a.get("history_cursor") or "1970-01-01T00:00:00Z" for a in previous), default="1970-01-01T00:00:00Z")
+    query = f"""select json_build_object('overview', ({READ}), 'open_asks', (
+      select coalesce(json_agg(json_build_object('at', said_at, 'session', session, 'words', words)), '[]') from config.ask_open
+      where said_at >= (date_trunc('day', now() at time zone 'Asia/Bangkok') at time zone 'Asia/Bangkok')), 'facts', (
+      select coalesce(json_agg(json_build_object('id', id, 'kind', kind, 'project', project, 'at', at,
+        'created_at', created_at, 'prs', prs, 'session', session, 'words', words, 'to', reply_to, 'data', data)
+        order by created_at, id), '[]') from config.fact
+      where created_at >= {db.literal(cursor)}::timestamptz and
+        (kind in ('said', 'replied', 'about') or kind = 'work' and data ? 'answer_to' and data ? 'answer_id')));"""
+    got = db.query(profile, db.login_for(profile), query, limit_s)
+    answers = merge_history(got["overview"], previous, got["facts"])
+    for answer in answers:
+        answer.setdefault("history", {})["open_asks"] = got.get("open_asks") or []
     atomic_file.write_text(buffer(profile), json.dumps(answers), mode=0o600)
     return answers
 
 
-def read(profile):
+def merge_history(current, previous, facts):
+    """Merge only newly uploaded facts into the private read cache. No transcript text is copied into Git."""
+    histories = {a["project"]: dict(a.get("history") or {}) for a in previous}
+    for answer in current:
+        histories.setdefault(answer["project"], {})
+    indexed = {(project, key): {r["id"]: r for r in history.get(key) or []}
+               for project, history in histories.items() for key in ("said", "replied", "links", "about")}
+    cursor = max([a.get("history_cursor") or "1970-01-01T00:00:00Z" for a in previous] +
+                 [f["created_at"] for f in facts] + ["1970-01-01T00:00:00Z"])
+    for fact in facts:
+        history = histories.setdefault(fact["project"], {})
+        kind, data = fact["kind"], fact.get("data") or {}
+        key = "links" if kind == "work" else kind
+        rows = indexed.setdefault((fact["project"], key), {})
+        row = ({"id": fact["id"], "question": data["answer_to"], "answer": data["answer_id"], "at": fact["at"]} if kind == "work" else
+               {"id": fact["id"], "said": fact["to"], "prs": fact["prs"]} if kind == "about" else
+               {**{k: fact[k] for k in ("id", "at", "words", "session", "prs", "to")},
+                **({"final": data.get("final", True), "to": data.get("question") or fact["to"]} if kind == "replied" else {}),
+                **({"replaces": data["replaces"]} if data.get("replaces") else {})})
+        rows[fact["id"]] = row
+    for (project, key), rows in indexed.items():
+        histories[project][key] = list(rows.values())
+    for history in histories.values():
+        for key in ("said", "replied", "links", "about"):
+            history.setdefault(key, [])
+    projects = {a["project"]: a for a in current}
+    for project, history in histories.items():
+        projects.setdefault(project, {"project": project, "at": cursor, "prs": []})["history"] = history
+    return [{**a, "history_cursor": cursor} for a in projects.values()]
+
+
+def read(profile, include_history=True):
     """(answers, why the database gave none now or ""). Then the answers are the last ones kept here, None when there are none."""
     try:
-        return fetch(profile), ""
+        return fetch(profile, include_history=include_history), ""
     except (db.Away, db.Refused) as why:
         try:
-            return json.loads(buffer(profile).read_text(encoding="utf-8")), str(why)
+            cached = json.loads(buffer(profile).read_text(encoding="utf-8"))
+            return ([{k: v for k, v in a.items() if k != "history"} for a in cached] if not include_history else cached), str(why)
         except (OSError, ValueError):
             return None, str(why)
 
@@ -449,7 +500,8 @@ def item(answer, pr, now):
         out.update(group="wait", holds=f"GitHub alone: {github}", until=None, old=False, alone=True)
     elif data.get("landing") and out["group"] in ("merge", "wait"):
         out.update(group="wait", holds=f"us, GitHub can't merge it yet. Left: {trouble(pr, True)}", alone=False)
-    if asked:
+    newer_close = bool(asked and pick and pick["data"]["pick"] == "close" and when(pick["at"]) > when(asked[0]["at"]))
+    if asked and not newer_close:
         q, does = asked[0], {o["reply"]: o["effect"] for o in out["options"]}
         options = [{"reply": o["reply"], "effect": o["effect"] or does.get(o["reply"]) or ""} for o in q["data"].get("options") or []]
         if len(out["options"]) > len(options) and out["ours"] == q["data"].get("pick"):
@@ -482,7 +534,11 @@ def item(answer, pr, now):
         elif unread:
             out.update(group="wait", holds=f"our answer to what you wrote at {clock(when(unread[-1]['at']), now)}", until=None, old=False)
     order = ordered(words, number)
-    if order:
+    # Reopen presentation only when his newer doubt was followed by an actual fresh decision question.
+    # ordered() and every execution/approval guard still see the original order unchanged.
+    reopened = bool(order and asked and when(asked[0]["at"]) > order and
+                    any(order < when(s["at"]) < when(asked[0]["at"]) for s, _ in words))
+    if order and not reopened:
         left = trouble(pr, True) or ("" if out["group"] == "merge" or not pick else pick["data"].get("holds") or "")
         said_at = f"you said merge at {clock(order, now)}"
         out.update(group="wait", ordered=True, ask="", options=[], old=False, until=None if github else out["until"], alone=bool(github) or not out["until"],
@@ -534,10 +590,172 @@ def line(one, now):
     return f"- [#{one['number']}]({one['url']}) {text}" + (f" {one['shown']}" if one["shown"] and not quiet else "") + (" (Said before its newest commit.)" if one["old"] else "")
 
 
+def conversations(answers, now):
+    """Every proven human message, today first in Bangkok, with separate actual replies. Links only attribute existing words."""
+    import obligations
+    out, seen = [], set()
+    for project in answers:
+        history = project.get("history") or {}
+        replies = history.get("replied") or []
+        links = history.get("links") or []
+        replaced = {r["replaces"]: r["id"] for r in [*(history.get("said") or []), *replies] if r.get("replaces") and r["replaces"] != r["id"]}
+        def canonical(ident):
+            seen_ids = set()
+            while ident in replaced and ident not in seen_ids:
+                seen_ids.add(ident)
+                ident = replaced[ident]
+            return ident
+        explicit = {canonical(link["answer"]) for link in links}
+        reply_sources = {r["id"]: r for r in replies}
+        reply_refs = {r["id"]: display_prs(r["words"]) for r in replies}
+        by_question = {}
+        for reply_ in replies:
+            if reply_["id"] in replaced:
+                continue
+            source, visited = reply_, set()
+            while not source.get("to") and source.get("replaces") in reply_sources and source["id"] not in visited:
+                visited.add(source["id"])
+                source = reply_sources[source["replaces"]]
+            targets = [link["question"] for link in links if canonical(link["answer"]) == reply_["id"]] if reply_["id"] in explicit else [source.get("to")]
+            for target in targets:
+                by_question.setdefault(canonical(target), []).append(reply_)
+        open_prs = {p["number"] for p in project.get("prs") or []}
+        open_asks = history.get("open_asks") or []
+        open_ids = {canonical(a) for a in open_asks if isinstance(a, str)}
+        open_messages = {(a.get("session"), when(a["at"]), a["words"]) for a in open_asks if isinstance(a, dict)}
+        originals = {s["id"]: s for s in history.get("said") or []}
+        subjects = {}
+        for source in originals.values():
+            subjects.setdefault(canonical(source["id"]), set()).update(set(source.get("prs") or []) | display_prs(source["words"]))
+        for about in [*(history.get("about") or []), *(project.get("about") or [])]:
+            subjects.setdefault(canonical(about["said"]), set()).update(about["prs"])
+        delayed = {}
+        for r in replies:
+            if r["id"] in replaced or not r.get("final", True) or status_answer(r["words"]) or r["words"].startswith("[kept on "):
+                continue
+            target = canonical(r.get("to"))
+            target_subjects = subjects.get(target, set())
+            for number in reply_refs[r["id"]]:
+                if target in originals and number not in target_subjects:
+                    continue  # A direct answer to another subject cannot answer this question by mentioning its PR.
+                if len(r["words"].strip()) < 400 and number not in target_subjects:
+                    continue  # Only delayed fallback has a size floor; short direct/shared human answers remain valid.
+                delayed.setdefault(number, []).append(r)
+        for said in history.get("said") or []:
+            if said["id"] in replaced:
+                continue
+            words = said["words"].removeprefix(obligations.DICTATED)
+            if not display_human(words):
+                continue
+            key = said["id"]
+            if key in seen:
+                continue
+            seen.add(key)
+            # Display-only recovery inherits original ties. Explicit PR references here never reach the order parser.
+            named = display_prs(words)
+            subject_prs = subjects.get(key, set()) | named
+            attached = list(by_question.get(key, []))
+            # Explicit links remain the lead's correction even when the reply contains no PR number.
+            tied_ids = {canonical(link["answer"]) for link in links if canonical(link["question"]) == key}
+            attached += [r for r in replies if r["id"] in tied_ids]
+            told = sorted({(message_time(r["at"]), r["words"].strip()): r for r in attached}.values(), key=lambda r: (when(r["at"]), r.get("id") or ""))
+            candidates = [r for r in told if r.get("final", True) and not status_answer(r["words"]) and not r["words"].startswith("[kept on ") and
+                          (not subject_prs or not reply_refs[r["id"]] or subject_prs & reply_refs[r["id"]] or r["id"] in tied_ids)]
+            latest = next(iter(reversed(candidates)), None)
+            if latest is None:
+                fallback = [r for number in subject_prs for r in delayed.get(number, []) if
+                            r.get("session") == said.get("session") and when(r["at"]) > when(said["at"])]
+                latest = max(fallback, key=lambda r: when(r["at"]), default=None)
+                if latest and latest not in told:
+                    told.append(latest)
+                    told.sort(key=lambda r: when(r["at"]))
+            subject_open = bool((subjects.get(key, set()) | named) & open_prs or key in open_ids or
+                                (said.get("session"), when(said["at"]), words) in open_messages)
+            out.append({"question": {**said, "words": words}, "answers": told, "project": project["project"],
+                        "subject_open": subject_open, "latest_answer": latest, "state": "answered" if latest else "open"})
+    return sorted(out, key=lambda row: (-when(row["question"]["at"]).astimezone(ZONE).date().toordinal(),
+                                       when(row["question"]["at"]), row["question"]["id"]))
+
+
+def display_human(words):
+    """Presentation of hook-proven said facts has no length cap. Authorization parsers keep their own limits."""
+    import human_record
+    import pr_status
+    import typed_messages
+    return bool(words.strip() and typed_messages.own_text(words) and not pr_status.BRIEF_MARKERS.search(words)
+                and not pr_status.AGENT_OPENING.match(words) and not pr_status._reports_a_result(words)
+                and not human_record.is_brief(words, native=False)
+                and not words.lstrip().startswith(("# AGENTS.md", "<environment_context", "<INSTRUCTIONS", "SESSION WAKE [")))
+
+
+def display_prs(words):
+    """Exact PR references for display only. Image counters and bare numbers are not PRs."""
+    body = re.sub(r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)", "", words, flags=re.S)
+    body = "\n".join(line for line in body.splitlines() if not re.match(r"\s*(?:[|│┃┌└├┬┴┼─]|>)", line))
+    body = re.sub(r"\[Image\s*#?\d+\]", "", body, flags=re.I)
+    return {int(n) for n in re.findall(r"(?:/pull/|(?<![\w/])#|\bPR\s*#?)(\d+)\b", body, re.I)}
+
+
+def message_time(at):
+    """The legacy fact identity is second-granularity; preserve text to distinguish real parts within a second."""
+    return when(at).astimezone(dt.timezone.utc).replace(microsecond=0)
+
+
+def status_answer(words):
+    """A generated inventory is history, never a fresh answer to every PR it happens to name."""
+    marked = any(mark in words for mark in ("**Questions and answers:", "/overview/", "For all our picks at once, say:",
+                                            "**Not for you yet**", "Before and after, pictures, reasons, your words and the answers:"))
+    table = len(re.findall(r"(?m)^\s*\|.+\|\s*$", words)) >= 3
+    commands = len(re.findall(r"\b(?:merge|close)\s+#?\d+", words, re.I)) >= 3
+    numbers = set(re.findall(r"(?:/pull/|(?<![\w/])#|\bPR\s*#?)(\d+)\b", words, re.I))
+    return marked or table and commands and len(numbers) >= 3
+
+
+def verbatim(text):
+    """A fence longer than any fence in the text: preserve whitespace, Markdown and literal delimiters."""
+    fence = "~" * max(3, 1 + max((len(m[0]) for m in re.finditer(r"~+", text)), default=0))
+    return fence + "text\n" + text + "\n" + fence
+
+
+def history_reply(answers, now, page=""):
+    rows, out, grouped = conversations(answers, now), [], {}
+    today = now.astimezone(ZONE).date()
+    shown = 0
+    for row in rows:
+        question = row["question"]
+        if when(question["at"]).astimezone(ZONE).date() != today or not row["subject_open"]:
+            continue
+        words = question["words"].strip()
+        # Commands remain on the complete page, along with closed subjects and earlier days.
+        if re.fullmatch(r"/[\w:-]+(?:\s+[^?]*)?|(?:merge|close|hold)\s+#?\d+(?:[\s,;#\d]|and)*[.!]?|"
+                        r"(?:\$\s*)?(?:python3?|git|bash|zsh|node|npm|pnpm|yarn|rg|cat|hc)\s+[^?]+", words, re.I):
+            continue
+        final = row["latest_answer"]
+        key = (message_time(final["at"]), final["words"].strip()) if final else ("open", question["id"])
+        group = grouped.setdefault(key, {"questions": [], "answer": final})
+        group["questions"].append(row)
+        shown += 1
+    if grouped:
+        out += ["", "**Questions and answers: today (Bangkok), still-open subjects**", ""]
+    for group in grouped.values():
+        for row in group["questions"]:
+            question = row["question"]
+            out += [f"**Question · {clock(when(question['at']), now)} · {row['state']}**", verbatim(question["words"])]
+        final = group["answer"]
+        out += ([f"**Answer · {clock(when(final['at']), now)}**", verbatim(final["words"])] if final else ["**Answer:** No final answer is linked yet."])
+        out.append("")
+    more_today = sum(when(row["question"]["at"]).astimezone(ZONE).date() == today for row in rows) - shown
+    if rows:
+        out.append(f"{more_today} more of today and all earlier days: " + (f"[the page]({page}#history)." if page else "the complete history page."))
+    return "\n".join(out)
+
+
 def reply(answers, now, page="", away=""):
     """What stands in the chat: what he can answer now, a line that gives all our picks, what he ordered, then the rest, each open one once."""
     out = []
     for answer in answers:
+        if not answer.get("prs"):
+            continue
         got = groups(answer, now)
         asks = sorted((one for key in QUESTIONS for one in got[key]), key=lambda one: (not one["ours"].startswith("merge "), one["ours"].startswith("close ")))
         told, rest = [i for i in got["wait"] if i["ordered"]], [i for i in got["wait"] if not i["ordered"]]
@@ -563,7 +781,11 @@ def reply(answers, now, page="", away=""):
         out.append(f"The database did not answer in time, so this is how it stood at {clock(at, now)}. A new read runs now: ask again in a minute.")
     if page:
         out.append(f"Before and after, pictures, reasons, your words and the answers: [the page]({page})")
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip() + "\n"
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+    history = history_reply(answers, now, page)
+    if not any(a.get("prs") for a in answers):
+        text = ("Open pull requests could not be verified.\n" if away else "No pull request of yours is open in the database.\n") + text
+    return text + "\n" + history + ("\n" if not history else "")
 
 
 # ------------------------------------------------------------------ the page behind it
@@ -574,7 +796,7 @@ td,th{border:1px solid #8886;padding:6px;vertical-align:top;text-align:left;min-
 tr{border:1px solid #8886;margin:8px 0;padding:4px 8px}td{border:0;padding:3px 0}td:not(:first-child)::before{content:attr(data-k)': ';opacity:.7}td:first-child{font-weight:600}td:empty{display:none}}small{opacity:.7}code{background:#8883;padding:1px 4px;border-radius:4px}nav a{margin-right:14px}"""
 
 
-def article(one, now):
+def article(one, now, with_words=True):
     e = html.escape
     ticks = lambda text: re.sub(r"\[([^\]\n]+)\]\((https://[^)\s]+)\)", r"<a href='\2'>\1</a>",  # noqa: E731
                                 re.sub(r"`([^`\n]+)`", r"<code>\1</code>", re.sub(r"\*\*([^*\n]+)\*\*", r"<b>\1</b>", e(text))))
@@ -590,6 +812,8 @@ def article(one, now):
     out += [f"<p><a href='{e(p['url'], True)}'><img src='{e(p['url'], True)}' alt='{e(p['name'], True)}' style='max-width:100%'></a></p>" for p in one["look"] if not p["url"].startswith("https://")]
     out.append("<p>" + (" ".join(f"<a href='{e(p['url'], True)}'>{e(p['name'] or f'Picture {n}')}</a> " for n, p in enumerate(pictures, 1))
                         if pictures else "<small>No picture in its text.</small>") + "</p>")
+    if not with_words:
+        return "\n".join(out) + "</article>"
     for said, told in one["words"]:
         out.append(f"<blockquote><small title='{e(said['id'], True)}'>You, {clock(when(said['at']), now)}</small>\n{e(said['words'])}</blockquote>")
         if not told:
@@ -612,7 +836,22 @@ def page(answers, now):
         out.append((f"<h2>{name}</h2>" if len(answers) > 1 else "") + "<nav>" + "".join(f"<a href='#{name}-{k}'>{t} ({len(got[k])})</a>" for k, t in GROUPS if got[k]) + "</nav>")
         for key, title in GROUPS:
             if got[key]:
-                out += [f"<h2 id='{name}-{key}'>{title}</h2>", *(article(one, now) for one in got[key])]
+                out += [f"<h2 id='{name}-{key}'>{title}</h2>", *(article(one, now, with_words=not bool(answer.get('history') or answer.get('hide_history'))) for one in got[key])]
+    out.append("<h2 id=history>Complete questions and answers</h2>")
+    emitted = {}
+    for row in conversations(answers, now):
+        question = row["question"]
+        out += [f"<h2 id='question-{html.escape(question['id'], quote=True)}'>Question, {clock(when(question['at']), now)} ({row['state']})</h2>",
+                f"<pre style='white-space:pre-wrap'>{html.escape(question['words'])}</pre>"]
+        for index, told in enumerate(row["answers"], 1):
+            key = message_time(told["at"]), told["words"].strip()
+            anchor = "answer-" + (told.get("id") or str(uuid.uuid5(FACTS, str(key))))
+            if key in emitted:
+                out.append(f"<p>Answer {index}: <a href='#{html.escape(emitted[key], quote=True)}'>shared answer above</a></p>")
+                continue
+            emitted[key] = anchor
+            out += [f"<h3 id='{html.escape(anchor, quote=True)}'>Answer {index}, {clock(when(told['at']), now)}</h3>",
+                    f"<pre style='white-space:pre-wrap'>{html.escape(told['words'])}</pre>"]
     return "\n".join(out)
 
 
@@ -622,15 +861,136 @@ def page_file(profiles):
     return base / "overview" / f"{'-'.join(profiles)}.html"
 
 
+def local_overlay(answers, cwd, now, *, session=None, path=None):
+    """Recover only this native session for display in memory. Never upload or cache its recovered text."""
+    import copy
+    import human_record
+    import overview_live as live
+    import record_sync
+    sid = session or os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDE_SESSION_ID") or os.environ.get("CODEX_SESSION_ID") or os.environ.get("CODEX_THREAD_ID")
+    if not sid or not re.fullmatch(r"[A-Za-z0-9_-]{6,100}", sid):
+        return answers
+    profile, project = db.profile_here(cwd), record_sync.project(cwd)
+    if path is None:
+        # Exact session filenames only. Never discover or replay sibling chats at status time.
+        claude = boundaries.own_chats() / re.sub(r"[^A-Za-z0-9]", "-", str(Path(cwd).resolve())) / f"{sid}.jsonl"
+        path = str(claude) if claude.is_file() else human_record.transcript_for(sid, "")
+    if not path or not Path(path).is_file():
+        return answers
+    verified = False
+    with Path(path).open(encoding="utf-8") as stream:
+        size = 0
+        for _ in range(32):
+            line = stream.readline(256 * 1024)
+            size += len(line)
+            if not line or size > 1024 * 1024:
+                break
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            native = row.get("payload") or {}
+            identity = native.get("id") if row.get("type") == "session_meta" else row.get("sessionId")
+            folder = native.get("cwd") if row.get("type") == "session_meta" else row.get("cwd")
+            if identity == sid and folder:
+                # Both native session and project/profile must match. Billing provider is not a service boundary.
+                verified = db.profile_here(folder) == profile and record_sync.project(folder) == project
+                break
+    if not verified:
+        return answers
+    since = now.astimezone(ZONE).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    said, replies, _, _ = live.read(str(path), since, replay=True)
+    display = {at: text for at, text in getattr(said, "display", {}).items() if at.timestamp() >= since}
+    if not display:
+        return answers
+    def safe(text):
+        return local_display_safe(text, profile)
+    copied = copy.deepcopy(answers)
+    target = next((a for a in copied if a["project"] == project), None)
+    if target is None:
+        target = {"project": project, "at": now.isoformat(), "prs": []}
+        copied.append(target)
+    history = target.setdefault("history", {})
+    questions = history.setdefault("said", [])
+    actual = history.setdefault("replied", [])
+    prior = {(s.get("session"), message_time(s["at"])): s for s in questions}
+    question_at = {}
+    for at, words in display.items():
+        if not safe(words):
+            continue
+        original = prior.get((sid, message_time(at.isoformat())))
+        original_id = original["id"] if original else live.ident(sid, at, "said")
+        own = str(uuid.uuid5(FACTS, f"{original_id}|local-display|{words}"))
+        questions.append({"id": own, "at": at.isoformat(), "session": sid, "words": words, "prs": [], "replaces": original_id})
+        question_at[at] = own
+    prior_replies = {}
+    for r in actual:
+        if r.get("session") == sid:
+            prior_replies.setdefault(message_time(r["at"]), []).append(r)
+    cutoffs = set(getattr(replies, "boundaries", set())) | set(display)
+    first = min(question_at, default=None)
+    # Direct human windows survive leading nonhuman context. A later peer input ends the window after the first assistant text.
+    targets = {}
+    humans = sorted(display)
+    for index, human in enumerate(humans):
+        end = humans[index + 1] if index + 1 < len(humans) else now + dt.timedelta(seconds=1)
+        visible = [(at, text) for at, text in replies if human < at < end]
+        if not visible:
+            continue
+        first_reply = visible[0][0]
+        stop = min((at for at in cutoffs if first_reply < at < end and at not in display), default=end)
+        targets.update({at: question_at.get(human) for at, _ in visible if at < stop})
+    for at, words in replies:
+        if not first or at <= first or not safe(words):
+            continue
+        to = targets.get(at)
+        final = at in replies.completed
+        matching = [r for r in prior_replies.get(message_time(at.isoformat()), []) if
+                    r["words"].strip() == words.strip() or final and
+                    re.fullmatch(r"\[kept on [^:\]\n]+: looks like a key or names other work\]", r["words"])]
+        # An unknown generic response stays unlinked. Exact PR references may be matched by the display reader later.
+        if not to and not display_prs(words) and not matching:
+            continue
+        own = live.reply_ident(sid, at, words)
+        if matching:
+            # The old writer copied one final onto several human inputs. Recover all of those links, not just one dictionary winner.
+            for previous in matching:
+                corrected = str(uuid.uuid5(FACTS, f"{previous['id']}|local-reply|{own}"))
+                actual.append({"id": corrected, "at": at.isoformat(), "session": sid, "words": words,
+                               "to": previous.get("to") or to, "final": final, "replaces": previous["id"]})
+        else:
+            actual.append({"id": own, "at": at.isoformat(), "session": sid, "words": words, "to": to, "final": final})
+    return copied
+
+
+def local_display_safe(words, profile):
+    """Only verified local display disambiguates the ordinary adjective. Original secret/code checks still run first."""
+    import record_sync
+    from data_broker import without_sign_in_codes
+    if without_sign_in_codes(words) != words or record_sync.private(json.dumps(words, ensure_ascii=False), None):
+        return False
+    filtering_copy = re.sub(r"\ba personal code\b", "a code", words)
+    return not boundaries.names_other(filtering_copy, profile) and not record_sync.private(json.dumps(filtering_copy, ensure_ascii=False), profile)
+
+
 def show(cwd, now=None):
     now = now or dt.datetime.now(dt.timezone.utc)
     wanted = profiles_for(cwd)
     if not wanted:
         raise db.Away("no database is set up on this machine: config_db_setup.py setup <profile>")
+    here = db.profile_here(cwd)
     with concurrent.futures.ThreadPoolExecutor(len(wanted)) as many:
-        got = dict(zip(wanted, many.map(read, wanted)))
-    answers = [a for some, _ in got.values() for a in some or []]
+        got = dict(zip(wanted, many.map(lambda profile: read(profile, include_history=profile == here), wanted)))
+    answers = [{**{k: v for k, v in a.items() if k != "history" or profile == here}, **({"hide_history": True} if profile != here else {})}
+               for profile, (some, _) in got.items() for a in some or []]
     away = "; ".join(f"{p}: {why}" for p, (_, why) in got.items() if why)
+    lost = [p for p, (some, _) in got.items() if some is None]
+    if lost and not answers:
+        raise db.Away(f"no answer and none kept here ({away})")
+    try:
+        answers = local_overlay(answers, cwd, now)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # Missing or unverified local evidence never changes the shared facts or an execution guard.
     if away and not db.of_a_test():
         subprocess.Popen(host_platform.apart([sys.executable, str(Path(__file__).resolve()), "fetch", "--root", str(cwd)]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)

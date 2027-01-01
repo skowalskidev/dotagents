@@ -653,7 +653,14 @@ class Real(unittest.TestCase):
         says("assistant", "Or answer with: keep the blue one on every screen and drop the grey one")
         says("user", "keep the blue one on every screen and drop the grey one")
         runs(reply="Or answer with: keep the blue one on every screen and drop the grey one")
-        self.assertEqual([f for f in facts() if "drop the grey one" in f[3]], [["said", "me/thing", [], "[dictated or pasted] keep the blue one on every screen and drop the grey one"]])
+        expected = [["replied", "me/thing", [], "Or answer with: keep the blue one on every screen and drop the grey one"],
+                    ["said", "me/thing", [], "[dictated or pasted] keep the blue one on every screen and drop the grey one"]]
+        self.assertEqual(sorted(f for f in facts() if "drop the grey one" in f[3]), sorted(expected))
+        display = json.loads(self.sql("select json_agg(json_build_array(reply_to, data->>'display_only')) from config.fact "
+                                      f"where session = '{chat.stem}' and words = 'Or answer with: keep the blue one on every screen and drop the grey one'"))
+        self.assertEqual(display, [[None, "true"]])
+        runs(reply="Or answer with: keep the blue one on every screen and drop the grey one")
+        self.assertEqual(sorted(f for f in facts() if "drop the grey one" in f[3]), sorted(expected))
         at = says("user", "what about 4100, and 4999")
         self.connect(port=1)  # the database is away: the fact waits here, and the saved prompt may go
         runs("theirs", at=at, prompt="what about 4100, and 4999", kept=kept)
