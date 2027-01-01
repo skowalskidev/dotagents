@@ -125,7 +125,7 @@ rows = [cap("2026-12-09T09:00:00Z", "box", True, False, 5), cap("2026-12-09T12:0
         {"t": "live", "at": "2026-12-09T15:00:00Z", "label": "fix2", "to": "orchestrator", "queued_s": 0, "outcome": "self"}]
 lb = olog.lb_metrics(rows)
 check(lb["idleWhileParkedMin"] == 180.0, f"idle while parked {lb}")
-check(lb["overloadMin"] == 30.0, f"overload minutes {lb}")
+check(lb["capOverloadMin"] == 30.0 and lb["overloadMin"] == 30.0, f"positive cap memory evidence is retained {lb}")
 held = olog.lb_metrics([dict(r, waiting=0) for r in rows if r["t"] == "cap"])
 check(held["idleWhileParkedMin"] == 0.0, f"rows held for another reason than room are no idle capacity {held}")
 for first, second in ((0, 2), (2, 0)):   # both reads must say that work waited
@@ -134,7 +134,7 @@ for first, second in ((0, 2), (2, 0)):   # both reads must say that work waited
     check(half["idleWhileParkedMin"] == 0.0, f"one read alone proves no wait {first} {second} {half}")
 check(lb["liveQueuedSMax"] == 4080 and lb["liveOverAck"] == 1 and lb["liveItems"] == 2, f"live queued {lb}")
 check(not lb["slo"]["liveQueuedSMax"]["met"] and not lb["slo"]["idleWhileParkedMin"]["met"]
-      and not lb["slo"]["overloadMin"]["met"], f"every miss fails its SLO {lb['slo']}")
+      and lb["slo"]["overloadMin"]["met"] is False, f"positive misses fail their SLOs {lb['slo']}")
 window = olog.lb_metrics(rows, "2026-12-09T14:30:00Z", "2026-12-09T23:00:00Z")
 check(window["liveQueuedSMax"] == 0 and window["idleWhileParkedMin"] == 0.0 and window["slo"]["liveQueuedSMax"]["met"],
       f"a session window counts only its own rows {window}")
@@ -144,6 +144,65 @@ check(window["capReads"] == 0 and window["slo"]["idleWhileParkedMin"]["met"] is 
 empty = olog.lb_metrics([])
 check(all(empty["slo"][k]["met"] is None for k in ("idleWhileParkedMin", "overloadMin")),
       f"an absent log is no data (2026-12-10: 80 launches, no log, every SLO read met) {empty['slo']}")
+
+
+def observation(minute, machine="worker", **values):
+    at = "2026-12-09T10:%02d:00Z" % minute
+    return {"t": "observation-event", "at": at, "part": "balancer/" + machine, "values": values}
+
+
+# A full placement decision can be promised cores or an unread signal. Only measured
+# saturation or the kernel's memory evidence counts as actual overload.
+for values, expected in [({"cpu_percent": 95}, True),
+                         ({"cpu_percent": 10, "load_per_vcpu": 2}, True),
+                         ({"cpu_percent": 10, "full": "the processor is full: promised cores"}, False),
+                         ({"cpu_percent": 10, "free_ram_gib": 0.1, "full": ""}, False),
+                         ({"cpu_percent": 10}, None),
+                         ({"cpu_percent": 10, "full": "unreachable"}, None),
+                         ({"cpu_percent": float("nan"), "full": ""}, None),
+                         ({"cpu_percent": True, "full": ""}, None),
+                         ({"full": "macOS memory pressure critical"}, True),
+                         ({"full": "the machine chokes: all programs waited for memory"}, True)]:
+    check(olog.measured_overload(values) is expected, f"actual overload classification {values}")
+
+busy = [observation(i, cpu_percent=95, full="the processor is full: measured") for i in range(21)]
+measured = olog.lb_metrics(busy + busy + rows)
+check(measured["overloadMin"] == 50 and measured["capOverloadMin"] == 30,
+      f"sparse cap false zero replaced by measured minutes without duplicate intervals {measured}")
+check(measured["slo"]["overloadMin"]["met"] is False, "a measured miss fails even with partial fleet coverage")
+check(measured["perMachine"]["worker"]["coveredMin"] == 20, "one timeline per machine")
+calm = [observation(i, cpu_percent=10, full="") for i in (0, 1, 10, 11)]
+partial = olog.lb_metrics(calm)
+check(partial["overloadMin"] == 0 and partial["overloadCoveredMin"] == 2
+      and partial["slo"]["overloadMin"]["met"] is None, f"a long gap is unknown, never invented minutes {partial}")
+full = olog.lb_metrics([observation(i, cpu_percent=10, full="the processor is full: promised cores") for i in (0, 1)])
+check(full["overloadMin"] == 0 and full["perMachine"]["worker"]["fullMin"] == 1
+      and full["slo"]["overloadMin"]["met"] is True, f"fullness and overload are different measurements {full}")
+unknown = olog.lb_metrics([observation(i, cpu_percent=10) for i in (0, 1)])
+check(unknown["overloadMin"] is None and unknown["slo"]["overloadMin"]["met"] is None, "absent memory evidence stays unknown")
+bounded = olog.lb_metrics(calm, "2026-12-09T09:00:00Z", "2026-12-09T11:00:00Z")
+check(bounded["overloadWindowMin"] == 120 and bounded["overloadCoveredMin"] == 2, "window edges are uncovered")
+both = olog.lb_metrics(busy + [observation(i, "other", cpu_percent=95, full="") for i in (0, 1)])
+check(both["overloadMin"] == 21 and len(both["perMachine"]) == 2, "fleet total is machine-minutes")
+edge = [observation(0, cpu_percent=95), observation(3, cpu_percent=95), observation(7, cpu_percent=95)]
+check(olog.lb_metrics(edge)["overloadMin"] == 3, "180s is covered, 240s is not capped into invented time")
+overlapping = [cap("2026-12-09T10:00:00Z", "worker", False, True, 0),
+               cap("2026-12-09T10:20:00Z", "worker", False, True, 0)]
+check(olog.lb_metrics(busy + overlapping)["overloadMin"] == 20, "cap memory and observed processor intervals count once")
+check(olog.lb_metrics([dict(r, over=False) for r in overlapping])["slo"]["overloadMin"]["met"] is None,
+      "cap-only zero never passes")
+sample = dict(observation(0, cpu_percent=10, full=""), t="observation-sample")
+provisional = observation(0, cpu_percent=10)
+merged = olog.lb_metrics([sample, observation(1, cpu_percent=10, full=""), provisional])
+check(merged["perMachine"]["worker"]["reads"] == 2 and merged["overloadCoveredMin"] == 1,
+      "an out-of-order provisional event cannot erase completed memory evidence")
+mixed = olog.lb_metrics([observation(i, cpu_percent=10, full="") for i in (0, 1)] +
+                       [cap("2026-12-09T10:00:00Z", "cap-only", False, False, 0)])
+check(set(mixed["perMachine"]) == {"worker", "cap-only"} and mixed["slo"]["overloadMin"]["met"] is None,
+      "a cap-only machine stays visible and prevents a false fleet pass")
+unknown_break = [observation(0, cpu_percent=95), observation(1), observation(2, cpu_percent=95)]
+check(olog.lb_metrics(unknown_break)["overloadMin"] is None,
+      "an unread intermediate sample breaks evidence rather than joining surrounding overload")
 
 # A row whose `at` is an epoch float (a writer that logged time.time(), 2026-12-17 docker-firewall) never crashes a
 # cutoff read: work_queue.py check --apply died with "'>=' not supported between 'float' and 'str'".

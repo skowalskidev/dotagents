@@ -37,6 +37,7 @@ import argparse
 import datetime as dt
 import fcntl
 import json
+import math
 import os
 import re
 import statistics
@@ -250,6 +251,139 @@ LB_GAP_CAP_S = 4 * 3600  # one pair of reads counts at most this long: a longer 
 LB_SLOS = {"liveQueuedSMax": 120, "idleWhileParkedMin": 10, "overloadMin": 15}
 
 
+LB_KINDS = ("cap", "live", "observation-event", "observation-sample")
+OVERLOAD_FRESH_S = 180
+
+
+def measured_overload(values):
+    """Measured saturation, not the admission decision (which can include promised cores).
+    The existing usage histogram owns the processor lines. A missing full reason leaves
+    memory unknown; low available RAM alone proves no pressure on a Mac.
+    """
+    from usage_history import SATURATED_CPU, OVERLOAD_LOAD
+
+    def number(key, upper=None):
+        v = values.get(key)
+        return v if type(v) in (int, float) and math.isfinite(v) and v >= 0 and (upper is None or v <= upper) else None
+
+    cpu, load = number("cpu_percent", 100), number("load_per_vcpu")
+    processor = (cpu >= SATURATED_CPU if cpu is not None else None)
+    if load is not None and load > OVERLOAD_LOAD:
+        processor = True
+    reason = values.get("full")
+    memory = (isinstance(reason, str) and (reason.startswith("the machine chokes:")
+              or reason == "macOS memory pressure critical"
+              or reason.startswith("available memory ") and "kernel" in reason))
+    if processor is True or memory:
+        return True
+    if processor is False and isinstance(reason, str) and (not reason or reason.startswith("the processor is full:")):
+        return False
+    return None
+
+
+def overload_metrics(rows, start="", end="~"):
+    """One timeline per machine; merge same-time publications before pairing, never bridge a gap.
+    Coverage and totals are machine-minutes, not elapsed fleet wall time.
+    """
+    per = {str(r["machine"]): {} for r in rows if r.get("t") == "cap" and r.get("machine")}
+    positive, last_cap = {}, {}
+    for r in sorted((r for r in rows if r.get("t") == "cap" and r.get("machine")), key=lambda r: r["at"]):
+        machine = str(r["machine"])
+        prev = last_cap.get(machine)
+        last_cap[machine] = r
+        if prev and prev.get("over") is True and r.get("over") is True:
+            try:
+                a, b = (dt.datetime.fromisoformat(one["at"].replace("Z", "+00:00")).timestamp() for one in (prev, r))
+            except (ValueError, TypeError):
+                continue
+            if b > a:
+                # Preserve the existing cap-only positive memory evidence. It never
+                # establishes complete coverage or a passing overload SLO.
+                positive.setdefault(machine, []).append((a, min(b, a + LB_GAP_CAP_S)))
+    for r in sorted(rows, key=lambda r: r.get("t") == "observation-sample"):
+        part = str(r.get("part") or "")
+        if r.get("t") not in LB_KINDS[2:] or not part.startswith("balancer/") or not part[9:]:
+            continue
+        values = r.get("values")
+        if not isinstance(values, dict):
+            continue
+        try:
+            at = dt.datetime.fromisoformat(r["at"].replace("Z", "+00:00")).timestamp()
+        except (ValueError, TypeError):
+            continue
+        # The provisional event and completed sample share a timestamp. Merge fields,
+        # so a provisional publication never erases a completed full reason.
+        per.setdefault(part[9:], {}).setdefault(at, {}).update(values)
+    each = {}
+    for machine, timeline in per.items():
+        reads = sorted(timeline.items())
+        if not reads:
+            cap_times = [r["at"] for r in rows if r.get("t") == "cap" and str(r.get("machine")) == machine]
+            bounds = (start or min(cap_times), max(cap_times) if end == "~" else end)
+            try:
+                window = max(0, _secs(*bounds)) / 60
+            except (ValueError, TypeError):
+                window = 0.0
+            each[machine] = {"reads": 0, "pairs": 0, "knownPairs": 0, "overloadMin": None,
+                             "coveredMin": 0.0, "windowMin": round(window, 1), "coverage": 0.0 if window else None,
+                             "fullMin": None, "fullCoveredMin": 0.0, "complete": False}
+            continue
+        covered = over = full = full_covered = 0.0
+        known = pairs = 0
+        for (a, va), (b, vb) in zip(reads, reads[1:]):
+            gap = b - a
+            if not 0 < gap <= OVERLOAD_FRESH_S:
+                continue
+            pairs += 1
+            sa, sb = measured_overload(va), measured_overload(vb)
+            if sa is not None and sb is not None:
+                known += 1
+                covered += gap
+                if sa and sb:
+                    over += gap
+                    positive.setdefault(machine, []).append((a, b))
+            if isinstance(va.get("full"), str) and isinstance(vb.get("full"), str):
+                full_covered += gap
+                if va["full"] and vb["full"]:
+                    full += gap
+        began, ended = reads[0][0], reads[-1][0]
+        for bound, first in ((start, True), (end, False)):
+            try:
+                stamp = dt.datetime.fromisoformat(bound.replace("Z", "+00:00")).timestamp()
+            except (ValueError, TypeError):
+                continue
+            if first:
+                began = stamp
+            else:
+                ended = stamp
+        window = max(0, ended - began)
+        each[machine] = {"reads": len(reads), "pairs": pairs, "knownPairs": known,
+                         "overloadMin": round(over / 60, 1) if known else None,
+                         "coveredMin": round(covered / 60, 1), "windowMin": round(window / 60, 1),
+                         "coverage": round(covered / window, 4) if window else None,
+                         "fullMin": round(full / 60, 1) if full_covered else None,
+                         "fullCoveredMin": round(full_covered / 60, 1),
+                         "complete": bool(window and covered >= window)}
+    total_seconds = 0.0
+    for machine, intervals in positive.items():
+        seconds, edge = 0.0, float("-inf")
+        for a, b in sorted(intervals):
+            seconds += max(0, b - max(a, edge))
+            edge = max(edge, b)
+        each[machine]["overloadMin"] = round(seconds / 60, 1)
+        total_seconds += seconds
+    known = bool(positive) or any(v["knownPairs"] for v in each.values())
+    complete = bool(each) and all(v["complete"] for v in each.values())
+    window = sum(v["windowMin"] for v in each.values())
+    covered = sum(v["coveredMin"] for v in each.values())
+    return {"overloadMin": round(total_seconds / 60, 1) if known else None, "perMachine": each,
+            "overloadSeconds": total_seconds if known else None,
+            "overloadCoveredMin": round(sum(v["coveredMin"] for v in each.values()), 1),
+            "overloadWindowMin": round(window, 1), "overloadCoverage": round(covered / window, 4) if window else None,
+            "fullMin": round(sum(v["fullMin"] or 0 for v in each.values()), 1) if any(v["fullMin"] is not None for v in each.values()) else None,
+            "overloadComplete": complete}
+
+
 def lb_metrics(rows: list, start: str = "", end: str = "~") -> dict:
     """The KPIS.md load-balancing SLIs over rows with start <= at <= end:
     - liveQueuedSMax / liveQueuedSMedian / liveOverAck: seconds each live item (Simon waiting on it now) sat before an
@@ -257,7 +391,9 @@ def lb_metrics(rows: list, start: str = "", end: str = "~") -> dict:
     - idleWhileParkedMin: minutes a machine could take one more task (with its reserve slot) while work sat parked,
       summed over consecutive `cap` reads of the same machine that both say free and parked. A row that says how much
       work only `waiting` for room there is counts that: a row held for another reason starts on no machine;
-    - overloadMin: minutes a machine was thrashing or overloaded, over consecutive reads that both say so.
+    - capOverloadMin: legacy cap-only memory-thrash minutes, retained separately;
+    - overloadMin: the union of positive cap memory evidence and measured overload over fresh paired balancer observations,
+      with per-machine coverage. A fullness decision alone proves no processor overload.
     Each SLI is checked against LB_SLOS in `slo`."""
     rows = [dict(r, at=_iso_at(r.get("at", ""))) for r in rows]
     rows = [r for r in rows if start <= r["at"] <= end]
@@ -278,14 +414,18 @@ def lb_metrics(rows: list, start: str = "", end: str = "~") -> dict:
     out = {"liveItems": len(live), "liveQueuedSMax": max(live) if live else 0,
            "liveQueuedSMedian": statistics.median(live) if live else None,
            "liveOverAck": sum(1 for s in live if s > LB_SLOS["liveQueuedSMax"]),
-           "idleWhileParkedMin": round(idle / 60, 1), "overloadMin": round(over / 60, 1)}
+           "idleWhileParkedMin": round(idle / 60, 1), "capOverloadMin": round(over / 60, 1)}
+    out.update(overload_metrics(rows, start, end))
     caps = sum(1 for r in rows if r.get("t") == "cap")
     out["capReads"], out["capPairs"] = caps, pairs  # a pair: two readings of one machine, and only between them there are minutes to count
     # No `cap` rows means nothing was measured, never a met SLO: on 2026-12-10 the log was absent through 80
     # worker launches and the summary still read every load-balancing SLO as met.
     out["slo"] = {k: {"value": out[k], "target": t,
                       "met": None if k != "liveQueuedSMax" and not pairs else out[k] <= t}
-                  for k, t in LB_SLOS.items()}
+                  for k, t in LB_SLOS.items() if k != "overloadMin"}
+    value = out["overloadMin"]
+    out["slo"]["overloadMin"] = {"value": value, "target": LB_SLOS["overloadMin"],
+        "met": False if out["overloadSeconds"] is not None and out["overloadSeconds"] > 60 * LB_SLOS["overloadMin"] else True if out["overloadComplete"] else None}
     return out
 
 
@@ -467,7 +607,7 @@ def summary(hours: float, path: str = LOG) -> dict:
     asked_for = [r for r in rows if r.get("t") == "permission-asked"]
     out["asked"] = {"dialogs": len(asked_for), "workers": sum(bool(r.get("worker")) for r in asked_for), "chats": len({r.get("sid") for r in asked_for})}
     out["belt"] = belt_metrics(rows)
-    out["loadBalancing"] = lb_metrics(rows)
+    out["loadBalancing"] = lb_metrics(rows, cutoff, _now())
     return out
 
 

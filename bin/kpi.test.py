@@ -168,6 +168,16 @@ with tempfile.TemporaryDirectory() as d:
     check(kpi.session_load_balancing(tr, state=st, now=now)["liveItems"] == 0, "a later session counted an earlier live item")
     check(u["loadBalancing"]["liveItems"] == 0 and set(u["loadBalancing"]["slo"]) == {"liveQueuedSMax", "idleWhileParkedMin", "overloadMin"},
           f"units load balancing {u['loadBalancing']}")
+    observations = [{"t": "observation-event", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 1200 + i * 60)),
+                     "part": "balancer/worker", "values": {"cpu_percent": 95, "load_per_vcpu": 1.7}}
+                    for i in range(21)]
+    (st / "orchestrator-log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in observations))
+    tr.write_text(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - 1200))}) + "\n")
+    mine = kpi.session_load_balancing(tr, state=st, now=now)
+    unit = kpi.units(7, state=st, now=now)["loadBalancing"]
+    check(mine["overloadMin"] == 20 and unit["overloadMin"] == 20
+          and mine["slo"]["overloadMin"]["met"] is False and unit["slo"]["overloadMin"]["met"] is False,
+          "session and units KPI paths read observation-event overload through the same owner")
 
 # A sleep loop around a status read is a poll too (2026-12-03: 49 polls, a merge-queue sleep loop, repeated hc read).
 for cmd in ("until gh pr view 12 --json state | grep -q MERGED; do sleep 30; done",

@@ -822,7 +822,7 @@ def session_load_balancing(path, state=None, now=None):
     fmt = "%Y-%m-%dT%H:%M:%SZ"
     since = time.strftime(fmt, time.gmtime(start)) if start else ""
     until = time.strftime(fmt, time.gmtime(now or time.time()))
-    return olog.lb_metrics(olog._rows(str(log), since, kinds=("cap", "live")), since, until)
+    return olog.lb_metrics(olog._rows(str(log), since, kinds=olog.LB_KINDS), since, until)
 
 
 # The Orchestrator's day (KPIS.md § Units): it sends to Simon, the Sub-orchestrators and the Reviewer; anyone may write to it.
@@ -1881,7 +1881,7 @@ def merge_orders(rows, since, now, roots=None):
 
 # The log rows `units` counts; the queue's own journal, most of the file, holds none of them.
 UNIT_KINDS = ("snap", "wait", "move", "moved", "belt", "cap", "live", "ordered-unowned", "orchestrator-day", "observation-unavailable",
-              "observation-start", "observation-stop", "observation-sample", "observation-alert")
+              "observation-start", "observation-stop", "observation-sample", "observation-event", "observation-alert")
 
 
 def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
@@ -1939,7 +1939,7 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
                         "movesThatLostTime": sum(1 for r in moves
                                                  if r["handoff_s"] + done[r["space"]]["actual_s"] >= r["stay_s"])}
     out["reviewBelt"] = orchestrator_log.belt_metrics(rows)
-    out["loadBalancing"] = orchestrator_log.lb_metrics(rows)
+    out["loadBalancing"] = orchestrator_log.lb_metrics(rows, since, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)))
     out["mergeOrders"] = merge_orders(rows, now - days * DAY, now)
     out["orchestratorDays"] = [{k: v for k, v in r.items() if k != "t"} for r in rows if r.get("t") == "orchestrator-day"]
     tele = [r for r in _jsonl(state / "local-capacity" / "telemetry.jsonl")
