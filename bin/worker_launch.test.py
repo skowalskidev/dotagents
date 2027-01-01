@@ -91,7 +91,7 @@ def fake_hc(codex_starts, origin='git@example.test:me/side.git', email='me@home.
         if 'remote get-url origin' in shell:
             state['probes'].append(cmd)
             return subprocess.CompletedProcess(cmd, 0, origin + '\n', '')
-        if 'claude auth status' in shell:
+        if 'claude auth status' in shell or cmd[:2] == ['hc', 'exec'] and 'claude auth status' in cmd[-1]:
             state['probes'].append(cmd)
             return subprocess.CompletedProcess(cmd, 0, json.dumps({'loggedIn': True, 'email': email}), '')
         if cmd[:3] == ['hc','machine','ls']:
@@ -286,6 +286,21 @@ def read_login(email, asked):
     return lambda cmd, **kw: asked.append(cmd[-1]) or subprocess.CompletedProcess(
         cmd, 0, json.dumps({'loggedIn': True, 'email': email}), '')
 
+
+def keychain_mac(email, signed_in=True):
+    """2 Jan 2027: the Mac mini answered `claude auth status` with an error over ssh and signed in over Herdr."""
+    def run(cmd, **kw):
+        if cmd[0] == 'ssh':
+            return subprocess.CompletedProcess(cmd, 1, json.dumps({'loggedIn': False}), '')
+        return subprocess.CompletedProcess(cmd, 0 if signed_in else 1, json.dumps({'loggedIn': signed_in, 'email': email}), '')
+    return run
+
+
+with mock.patch.object(worker_launch, 'registry_machine', return_value=None):
+    ask = lambda run: worker_launch.login_problem('anthropic', 'work', 'mini-ssh', IDENT, run, herdr_on='mini')
+    check(ask(keychain_mac('ops@acme.test')) == '', 'a Mac whose login only Herdr can read takes Claude work')
+    check('not work' in ask(keychain_mac('me@home.test')), 'a personal login there still takes no work')
+    check('could not read' in ask(keychain_mac('ops@acme.test', False)), 'a signed-out Mac still takes no work')
 
 with mock.patch.object(worker_launch.boundaries, 'unwired', return_value=[]):
     asked = []
@@ -1641,8 +1656,8 @@ def test_a_provider_fallback_places_again_and_releases_only_its_old_reservation(
         registry.write_text(json.dumps({'machines':[placement_machine('mac','macos',True),placement_machine('server','linux')]}))
         state,base=fake_hc(True)
         def runner(cmd,**kw):
-            if cmd[0] in ('ssh','bash') and 'claude auth status' in cmd[-1]:
-                org='org-b' if cmd[0]=='ssh' or drift else 'org-a'
+            if cmd[0] in ('hc','bash') and 'claude auth status' in cmd[-1]:
+                org='org-b' if cmd[0]=='hc' or drift else 'org-a'
                 return subprocess.CompletedProcess(cmd,0,json.dumps(dict(loggedIn=True,email='me@home.test',orgId=org)),'')
             return base(cmd,**kw)
         with tempfile.TemporaryDirectory() as raw:

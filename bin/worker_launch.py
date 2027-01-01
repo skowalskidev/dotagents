@@ -675,6 +675,17 @@ def on_machine(on, command, run):
     return r if r.returncode == 0 else None
 
 
+def where_workers_start(machine, command, run):
+    """Run a login-shell command over Herdr, the way a worker starts there. 2 Jan 2027: a Mac keeps the Claude login in its
+    keychain, which an ssh session cannot open, so ssh called a signed-in Mac signed out and no Claude worker started there."""
+    try:
+        r = machine_allocator.run_hc(['hc', 'exec', '--on', machine, '--timeout', '25', '--', 'bash', '-lc', command],
+                                     run, capture_output=True, text=True, timeout=30)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return r if r.returncode == 0 else None
+
+
 def checkout_origin(cwd, on, run, strict=False):
     r = on_machine(on, 'git -C %s remote get-url origin' % shlex.quote(cwd), run)
     if strict and (not r or not (r.stdout or '').strip()):
@@ -747,7 +758,7 @@ def targets(on, run):
     return machine.get('ssh') or on, name or on
 
 
-def login_problem(provider, boundary, on, ident, run, profile=None, selected_plan=None):
+def login_problem(provider, boundary, on, ident, run, profile=None, selected_plan=None, herdr_on=None):
     """'' when the provider's login on that machine bills the task's boundary (and profile), else why not."""
     where = on or 'this machine'
     agent = AGENT_KIND[provider]
@@ -768,7 +779,8 @@ def login_problem(provider, boundary, on, ident, run, profile=None, selected_pla
                 f'run `boundaries.py prepare {profile}`')
     pairs = profile_env(profile, 'claude', on, ident, run) if profile else []
     env = ' '.join(shlex.quote(pair) for pair in (pairs if pairs or on or not profile else default_login('anthropic')))
-    r = on_machine(on, (f'env {env} ' if env else '') + 'claude auth status', run)
+    ask = (f'env {env} ' if env else '') + 'claude auth status'
+    r = where_workers_start(herdr_on, ask, run) if herdr_on else on_machine(on, ask, run)
     try:
         status = json.loads(r.stdout) if r else None
     except ValueError:
@@ -1590,7 +1602,7 @@ def launch_worker(args, run, sleep, placement, before_start):
         admission_key = pick.get('account_login') or {}
         checked_plan = selected_plan if selected_plan.get('provider') == provider else (
             dict(admission_key, provider=provider) if admission_key and (pick.get('login') or {}).get('agent') == AGENT_KIND[provider] else {})
-        problem = login_problem(provider, boundary, ssh_on, ident, run, profile, selected_plan=checked_plan) if available else (
+        problem = login_problem(provider, boundary, ssh_on, ident, run, profile, selected_plan=checked_plan, herdr_on=herdr_on) if available else (
             readiness_reasons[0] if readiness_reasons else 'provider executable or launcher missing on selected machine')
         if problem:
             tried.append({'provider': provider, 'reason': problem})
