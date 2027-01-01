@@ -252,7 +252,7 @@ step, same sha, same brief) instead of the OpenAI loop first and the Claude judg
 DO fix ALL findings from that round in ONE batch, then run ONE confirmation pass per provider
 limited to the delta (`git diff <judged sha>..HEAD`, brief naming the fixed findings and the BLOCKING
 bar). It answers only "are these fixed, and did the fix add a BLOCKING defect".
-DO record every surviving non-blocking finding as residual risk in the PR. Only a NEW BLOCKING finding
+DO record every surviving non-blocking finding as residual risk in the PR, except code the ask doesn't need: that is taken out. Only a NEW BLOCKING finding
 with a realistic trigger earns another delta pass, usually no more than two: stop when a pass would not change what ships, and
 hand back with the residuals named.
 DO give a small follow-up delta (docs-only, one line, a test-only commit) a delta check by one judge or

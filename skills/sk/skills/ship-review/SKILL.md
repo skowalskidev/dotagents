@@ -43,6 +43,9 @@ newly mounted shared part, the caller compared against, and per new reader, the 
 Record each custom-over-upstream finding with `python3 ~/.agents/bin/kpi.py reuse-finding --pr <url> --component <c> --upstream <u>
 --source <owner doc>`. The finding names the component and the upstream's owner documentation.
 
+**DO run the needed-by-the-ask lens in every review of product code:** `references/code-best-practices.md` § Nothing ships that the ask doesn't need. Give the
+reader the ask itself (his words, the ticket), not the builder's account of it. What nobody needs is FIX and is taken out.
+
 **DO run a naming lens in every review of product code, at every tier that reviews:** check each new module,
 type, interface, table, column, route, event and screen word against the repository's glossary and
 `references/code-best-practices.md` § Use the industry's name. A coined or unrecorded term, an engineering term

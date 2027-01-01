@@ -137,7 +137,8 @@ word and the whole queue is built.
    every switch flip, run after the flip before anyone is told it is live. For a user-facing switch
    or arm, attach the watcher under the same reference's § Guarded rollout.
 9. **Finish.** Reconcile the plan (every ticket → a verdict + a test), DRY/SSOT-sweep the diff (one
-   owner per shared value or behaviour), tear down with `/sk:meta-cleanup-worktrees`, commit-when-done,
+   owner per shared value or behaviour), take out what the ask doesn't need (`references/code-best-practices.md` § Nothing ships that the ask doesn't need;
+   the review's reader names it, without a review you look once), tear down with `/sk:meta-cleanup-worktrees`, commit-when-done,
    hand back a per-ticket verdict report. A gap any stage found inside this PR's own scope is BUILT
    here, not ticketed: `/sk:ship-check-merge-readiness` Step 6 owns the three cases a ticket is for.
    Before any ready-flip, enqueue or merge this run performs, run the local gate list:

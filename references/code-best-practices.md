@@ -710,6 +710,27 @@ TEST: read each changed user text alone: it says which item and which number. A 
 
 ## Scope discipline
 
+### Nothing ships that the ask doesn't need
+
+Simon, 2027-01-01: "checks for that at the end of PRs, such that, It removes any redundant code. So that PRs don't ship with redundant code."
+A tool finds unused and copied code. This is code that runs and nobody needs: a trial app after the trial, a guard for a fault nobody saw, a fix on a
+platform that never had the fault.
+
+**DO ask of each added file and block, once the build is finished:**
+1. Which part of the ask needs it, and what goes wrong for a person when it is taken out? Nothing: out.
+2. If it answers a fault: where did that fault happen by itself, with main's code, on this platform? A page or stand-in of ours that makes the fault is no
+   proof. Not seen there: out there, and it stays where it was seen.
+
+**Who asks:** a reader of the review, who didn't build it. A PR without a review gets one look by its author.
+**DO take it out in this PR,** with what only it used (tests, build variant, texts, packages), then run the affected tests once on the final head.
+It is FIX: never a note, a remaining risk, an accepted limit or "later". A line added to the plan afterwards is no need; his words, a ticket or a reading are.
+**It stays:** tests of what stays, a kill switch, a migration, what he ordered, a security or payment guard with its reason (§ Build for realistic use), and
+everything members have on main. Smaller or nicer code for the same behaviour is no finding here.
+TEST: the reader's answer names each such part with file and line, or says none (the fix for a trial app of 1,900 lines that a reader had noted as "remove
+it later", and 230 lines on a platform where only our own practice page made the fault; both stood in a PR marked ready).
+
+### Stay inside the task
+
 - Don't invent new things: if the existing system already provides a behavior, the new feature retains that behavior and scope — do not change present behavior unless explicitly asked.
 - Note what already works in the codebase and build on it rather than rebuilding it.
 - **DO run a formatter or auto-fixer only on the files the change itself modified** (e.g.
