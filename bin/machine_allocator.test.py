@@ -4838,6 +4838,92 @@ class FleetEventHooks(unittest.TestCase):
 
 
 
+class ProfileQuotaAdmission(unittest.TestCase):
+    """A separate local login never borrows the default login's headroom or stop."""
+
+    def setUp(self):
+        import boundaries
+        import subscription_balance as sb
+        self.sb = sb
+        self.at = 1900000000
+        self.key = dict(account='you@acme.example', organization='org-private')
+        self.sub = dict(provider='anthropic', profile='side', **self.key)
+        self.windows = {'seven_day': dict(pct=100, resets_at=self.at + 86400)}
+        self.row = dict(read_at=self.at, source='fixture', windows=self.windows)
+        self.native = []
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(mock.patch.object(boundaries, 'profiles', return_value={
+            'side': {'class': 'personal'},
+            'other': {'class': 'personal'}}))
+        stack.enter_context(mock.patch.object(boundaries, 'own_login_classes', return_value=['personal']))
+        stack.enter_context(mock.patch.object(boundaries, 'own_login_here', side_effect=lambda name:name == 'side'))
+        stack.enter_context(mock.patch.object(boundaries, 'login_home', side_effect=lambda name, agent:'/fixture/' + name))
+        stack.enter_context(mock.patch.object(sb.quota_resume, 'login_key', side_effect=lambda folder:dict(self.key)))
+        stack.enter_context(mock.patch.object(sb.quota_resume, 'now', return_value=self.at))
+        stack.enter_context(mock.patch.object(sb.quota_resume, 'threshold', side_effect=lambda runtime, plan:95 if plan.get('organization') == 'org-private' else 50))
+        stack.enter_context(mock.patch.object(sb.quota_resume, 'read_json', return_value={}))
+        stack.enter_context(mock.patch.object(sb.quota_resume, 'matching_rows', side_effect=lambda data, key:self.native))
+        stack.enter_context(mock.patch.object(sb, 'load_subs', return_value=[self.sub]))
+        stack.enter_context(mock.patch.object(sb, 'sub_folder', side_effect=lambda sub:'/fixture/' + sub['profile']))
+        stack.enter_context(mock.patch.object(sb, 'sub_key', side_effect=lambda sub:{k:sub[k] for k in ('account', 'organization')}))
+        stack.enter_context(mock.patch.object(sb, 'plan_readings', side_effect=lambda:{sb.plan_id(self.sub):dict(reading=self.row)}))
+        stack.enter_context(mock.patch.object(sb, 'cached_reading', return_value={}))
+        self.box = dict(SPARE, subscriptions=[PERSONAL_CLAUDE, dict(agent='codex', boundary='personal')])
+        self.task = dict(task('personal'), profile='side')
+        self.load = dict(IDLE_MAC, accounts={'claude': {'seven_day':dict(pct=0, resets_at=self.at+86400)}})
+
+    def reason(self):
+        return alloc.account_reason(self.load, self.task, self.box)
+
+    def test_stopped_private_plan_is_refused_before_launch_and_next_provider_can_place(self):
+        self.assertIn('95%', self.reason())
+        result = alloc.place([self.box], {self.box['name']:self.load}, self.task)
+        self.assertFalse(result['placements'])
+        self.assertIn('side', result['busy'][self.box['name']])
+        result = alloc.place([self.box], {self.box['name']:self.load}, dict(self.task, agent='codex'))
+        self.assertEqual(len(result['placements']), 1)
+
+    def test_healthy_private_plan_uses_its_own_identity_and_stop_despite_default_stop(self):
+        self.windows['seven_day']['pct'] = 70
+        self.load['accounts']['claude']['seven_day']['pct'] = 100
+        self.assertIsNone(self.reason())
+        pick = alloc.place([self.box], {self.box['name']:self.load}, self.task)['placements'][0]
+        self.assertEqual(pick['account_login'], self.key)
+        self.assertEqual(pick['balance_plan'], {}, 'default plan numbers never describe this login')
+
+    def test_new_short_event_keeps_a_known_week_and_can_itself_stop_an_unknown_week(self):
+        self.row['read_at'] = self.at - 1
+        self.native[:] = [dict(read_at=self.at, windows={'five_hour':dict(pct=1,resets_at=self.at+3600)})]
+        self.assertIsNotNone(self.reason(), 'a short-only update cannot erase a full week')
+        self.row = {}
+        self.native[0]['windows']['five_hour']['pct'] = 100
+        self.assertIsNotNone(self.reason(), 'a full short limit stops even without a weekly number')
+
+    def test_stale_missing_reset_and_other_organization_never_borrow_default_usage(self):
+        self.row['read_at'] = self.at - self.sb.READING_AGE_S - 1
+        self.assertIsNone(self.reason())
+        self.row['read_at'] = self.at
+        self.windows['seven_day']['resets_at'] = self.at
+        self.assertIsNone(self.reason())
+        self.windows['seven_day']['resets_at'] = self.at + 86400
+        self.sub['organization'] = 'org-other'
+        self.assertIsNone(self.reason(), 'same address on another organization supplies no limits')
+        self.task.pop('profile')
+        self.assertIsNone(self.reason(), 'a boundary with two profiles cannot select a login by class')
+
+    def test_a_default_profile_in_the_same_class_still_uses_the_default_windows(self):
+        self.task['profile'] = 'other'
+        self.load['accounts']['claude']['seven_day']['pct'] = 100
+        self.assertIn('50%', self.reason())
+        self.assertEqual(alloc.account_login(self.load, self.task, self.box), {})
+
+    def test_an_unrelated_model_limit_does_not_stop_the_profile(self):
+        self.windows['seven_day']['pct'] = 70
+        self.windows['week:other-model'] = dict(pct=100, resets_at=self.at+86400)
+        self.assertIsNone(self.reason())
+
+
 class QuotaPlanPlacement(unittest.TestCase):
     def setUp(self):
         import subscription_balance as sb
