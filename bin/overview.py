@@ -11,7 +11,7 @@ which choice is his, which to close. No chat is opened and nobody writes a state
   overview.py github                             read the open ones from GitHub now (the queue does it after each of its own reads)
 
 First what he can answer now: a pick to merge, to close or `his`, and what a reply of ours asked him in a chat (bin/overview_live.py). What a chat asked
-stands until he writes about it or its lead picks `wait`. A merge pick with `--holds` asks him while tests, a second look or the join of main are left,
+stands until he writes about it or its lead picks `wait` or a newer `his` choice. A merge pick with `--holds` asks him while tests, a second look or the join of main are left,
 never while a build, a change of his or new pictures are. A question about a look stands there only with its picture (`--look "<name> = <picture>"`, two at
 most): one file that shows today's screen and every option side by side; without it the lead owes the picture. The texts of a pick speak to him: "you".
 Then what he answered already, then the rest.
@@ -467,8 +467,8 @@ def item(answer, pr, now):
     out["rank"] = RANKS.index((pick or {"data": {}})["data"].get("rank") or ("money" if out["effect"] else "member"))
     out["shown"], stale = shown(data, now)
     last = [q for q in answer.get("asked") or [] if number in q["prs"]][-1:]
-    # What a chat asked him stands until he writes about it or its lead says it waits: that text is what he answers. The lead's pick adds to it.
-    asked = [q for q in last if not pick or when(q["at"]) > when(pick["at"]) or pick["data"]["pick"] != "wait" and not any(when(s["at"]) > when(q["at"]) for s, _ in words)]
+    # A newer his pick replaces the entire older chat choice; a newer chat question still stands.
+    asked = [q for q in last if not pick or when(q["at"]) > when(pick["at"]) or pick["data"]["pick"] not in ("wait", "his") and not any(when(s["at"]) > when(q["at"]) for s, _ in words)]
     if not pick:
         row = next(iter(data["before_after"]), {})
         out.update(member=stop(out["title"]), why=stop(row.get("why") or "its text gives no reason"), alone=True, group="wait")

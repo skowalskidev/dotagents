@@ -205,16 +205,26 @@ class Groups(unittest.TestCase):
         waits = pick(1, "wait", minutes=-10, holds="x")
         self.assertEqual(self.one(pr(1), picks=[waits], asked=asked)[0], "wait", "its lead took it off")
 
-    def test_what_a_chat_asked_him_stands_when_its_lead_picks_again_until_he_writes(self):
-        ways = lambda *some: [{"reply": r, "effect": ""} for r in some]  # noqa: E731
-        asked = [{"id": "q", "at": at(-30), "prs": [1], "reply": "r", "words": "Close the old field?", "data": {"options": ways("close 1", "keep 1"), "pick": "close 1"}}]
-        lead = pick(1, "his", minutes=-10, ask="Later?", options=ways("1 later", "close 1", "start 1"), ours="1 later")
-        for again, wanted in ((lead, ["close 1", "keep 1"]), ({**lead, "data": {**lead["data"], "ours": "close 1"}}, ["1 later", "close 1", "start 1"])):
-            key, one = self.one(pr(1), picks=[again], asked=asked)
-            self.assertEqual((key, one["ask"], one["ours"], [o["reply"] for o in one["options"]]), ("his", "Close the old field?", "close 1", wanted))
+    def test_a_newer_his_pick_replaces_the_whole_older_chat_choice(self):
         seen = lambda name: [{"name": name, "url": "https://x/" + name}]  # noqa: E731
-        linked = [{**asked[0], "data": {**asked[0]["data"], "look": seen("chat")}}]
-        self.assertEqual([self.one(pr(1), picks=[{**lead, "at": at(when), "data": {**lead["data"], "look": seen("lead")}}], asked=linked)[1]["look"][0]["name"] for when in (-10, -40)], ["lead", "chat"], "the newer picture")
+        asked = [{"id": "q", "at": at(-30), "prs": [1], "reply": "r", "words": "Close the old field?", "data": {
+            "options": [{"reply": "close 1", "effect": "Remove the field"}, {"reply": "keep 1", "effect": "Keep the field"}],
+            "pick": "close 1", "why": "old reason", "look": seen("chat")}}]
+        lead = pick(1, "his", minutes=-10, ask="Later?", options=[{"reply": "1 later", "effect": "Schedule it"}, {"reply": "close 1", "effect": "Drop it"}],
+                    ours="1 later", why="new reason", look=seen("lead"))
+        for ours in ("1 later", "close 1"):
+            again = {**lead, "data": {**lead["data"], "ours": ours}}
+            key, one = self.one(pr(1), picks=[again], asked=asked)
+            self.assertEqual((key, one["ask"], one["ours"], one["options"], one["why"], one["look"]),
+                             ("his", "Later?", ours, lead["data"]["options"], "new reason.", seen("lead")))
+            text = ov.reply([answer([pr(1)], picks=[again], asked=asked)], NOW)
+            for expected in ("**Later?**", "`1 later` = Schedule it", "`close 1` = Drop it", "Why: new reason.", "[lead](https://x/lead)", f"```\n{ours}\n```"):
+                self.assertIn(expected, text)
+            for stale in ("Close the old field?", "keep 1", "old reason", "https://x/chat"):
+                self.assertNotIn(stale, text)
+        key, newer_chat = self.one(pr(1), picks=[{**lead, "at": at(-40)}], asked=asked)
+        self.assertEqual((key, newer_chat["ask"], newer_chat["options"], newer_chat["ours"], newer_chat["why"], newer_chat["look"]),
+                         ("his", asked[0]["words"], asked[0]["data"]["options"], "close 1", "old reason.", seen("chat")))
         wrote = dict(said=[said("a", -20, "not that one, later", prs=[1])], replied=[{"to": "a", "at": at(-19), "words": "ok"}])
         self.assertEqual(self.one(pr(1), picks=[lead], asked=asked, **wrote)[1]["ask"], "Later?")
 
