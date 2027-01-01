@@ -835,7 +835,7 @@ class VerbatimHistory(unittest.TestCase):
         inputs = live.Said([], display)
         replies = live.Replies()
         replies.extend((times[n], words) for n, words in [
-            (-28, "First direct answer."), (-26, "Unlinked peer continuation."),
+            (-28, "First direct answer."), (-27, "At the peer cutoff."), (-26, "Unlinked peer continuation."),
             (-25, "PR #1 stays an unlinked reference."), (-18, "PR #1 follows the filtered input."),
             (-11, "Last direct answer."), (-9, "Last final answer.")])
         replies.completed.update(times[n] for n in (-28, -26, -25, -18, -9))

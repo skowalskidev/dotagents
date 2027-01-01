@@ -941,7 +941,7 @@ def local_overlay(answers, cwd, now, *, session=None, path=None):
         while human_index + 1 < len(humans) and humans[human_index + 1] <= at:
             human_index += 1
             first_reply, stopped = None, False
-        while boundary_index < len(boundaries_) and boundaries_[boundary_index] < at:
+        while boundary_index < len(boundaries_) and boundaries_[boundary_index] <= at:
             if first_reply is not None and boundaries_[boundary_index] > first_reply:
                 stopped = True
             boundary_index += 1
