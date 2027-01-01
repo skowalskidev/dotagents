@@ -138,7 +138,7 @@ class RunThere(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, there.json.dumps(answer), "")
             return real(argv, *more, **kw)
         with mock.patch.object(there.machine_allocator, "his_mac", return_value=his), mock.patch.object(there.subprocess, "run", run), \
-                mock.patch.object(there.machine_allocator, "closed", return_value=None), \
+                mock.patch.object(there.machine_allocator, "read_registry", return_value={"machines": [{"name": "phone-mac", "ssh": "a@phone-mac"}]}), \
                 mock.patch.object(there.boundaries, "profile_of", return_value="w"), mock.patch.object(there.boundaries, "profiles", return_value={"w": {"class": "work"}}):
             return there.sim_step(text, str(cwd or self.repo))
 
@@ -154,6 +154,8 @@ class RunThere(unittest.TestCase):
             self.assertIsNotNone(new, text)
             self.assertIn("--sim --on phone-mac --dir " + str(self.repo), new)
             self.assertEqual(there.shlex.split(new)[-1], text)
+        for text in (f"S=/tmp/x; cd {self.repo}; {self.SIM}", f"date\ncd {self.repo} && {self.SIM}"):  # the project is the first folder it goes to
+            self.assertIn(f"--dir {self.repo} ", self.step(text, cwd="/")[0] or "")
 
     def test_a_command_that_only_speaks_of_simulators_stays_as_it_is(self):
         for text in ("grep -rn 'xcrun simctl boot' references", "rg simctl", 'hc send t1 "then xcrun simctl boot it"', "cat > brief.md <<'E'\nxcrun simctl boot x\nE\ngit status",
@@ -185,7 +187,8 @@ class RunThere(unittest.TestCase):
         self.assertEqual(self.step(self.SIM, full), (None, "phone-mac: does not answer"))
         self.assertEqual(self.step(self.SIM), (None, "phone-mac: does not answer"), "its device runs here now")
         there.remember(str(self.repo), "phone-mac")
-        self.assertIsNotNone(self.step(self.SIM, full)[0], "the built app is there")
+        for _ in range(2):  # the real machine list is asked: a stand-in for it hid that no second step ever went (1 Jan 2027)
+            self.assertIsNotNone(self.step(self.SIM, full)[0], "the built app is there")
 
     def device(self, home, udid, on=False):
         path = home / there.DEVICES / udid / "device.plist"

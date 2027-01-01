@@ -109,7 +109,8 @@ class Runner(unittest.TestCase):
             stays, _ = said((None, "phone-mac: does not answer"))
             self.assertEqual(stays, {"hookEventName": "PreToolUse", "additionalContext": "This simulator step runs on this Mac: phone-mac: does not answer"})
             self.assertEqual(said((None, ""))[0], None)
-            self.assertEqual(said(OSError("no"))[0], None, "a fault here never stops the step")
+            fault = said(OSError("no"))[0]
+            self.assertEqual(("updatedInput" in fault, "could not be asked (OSError: no)" in fault["additionalContext"]), (False, True), "a fault never stops the step, and is said")
             self.assertEqual(said(("there", ""), command="ls -la")[1], False, "another command asks nobody")
             denied, asked = said(("there", ""), self.guard("one.py", DENY % "no"))
             self.assertEqual((denied["permissionDecision"], asked), ("deny", False))

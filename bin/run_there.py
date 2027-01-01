@@ -146,7 +146,8 @@ def sim_note(top):
 def sim_place(boundary, top=None):
     """(machine or None for this one, why this one). A folder stays where its last step ran: the built app and the booted device are there."""
     last = noted(top)
-    if last and time.time() - last['at'] < (KEPT_S if last['machine'] else 1800) and (last['machine'] is None or not machine_allocator.closed(last['machine'])):
+    rows = [row for row in machine_allocator.read_registry().get('machines', []) if row.get('name') == last.get('machine')]
+    if last and time.time() - last['at'] < (KEPT_S if last['machine'] else 1800) and (last['machine'] is None or rows and not machine_allocator.closed(rows[0])):
         return last['machine'], last['why']
     said = subprocess.run([sys.executable, str(BIN / 'machine_allocator.py'), 'place', '--boundary', boundary, '--kind', 'ios', '--stage', 'native', '--json', '--dry-run'],
                           capture_output=True, text=True, timeout=20)
@@ -216,7 +217,7 @@ def sim_step(text, cwd, chat=''):
     for sign, why in STAYS:
         if hit := sign.search(text):
             return None, why or next(filter(None, hit.groups()))
-    first = re.match(r"\s*cd\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))", text)
+    first = re.search(r"(?:^|[;&\n])\s*cd\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))", text)
     folder = Path(cwd, os.path.expandvars(os.path.expanduser(next(filter(None, first.groups()))))) if first else Path(cwd)
     for folder in (folder, Path(cwd), last_folder(chat)):  # a walk's own folder is no project: then the one this chat stands in, or used last
         where = subprocess.run(['bash', '-c', WHERE, 'run-there', str(folder)], capture_output=True, text=True) if folder and folder.is_dir() else None

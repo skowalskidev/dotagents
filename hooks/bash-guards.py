@@ -490,8 +490,8 @@ def to_the_phone_mac(answer: dict, payload: dict) -> dict:
     try:
         import run_there
         new, why = run_there.sim_step(text, payload.get("cwd") or os.getcwd(), str(payload.get("session_id") or ""))
-    except Exception:  # noqa: BLE001 - the step then runs where it was typed
-        return answer
+    except Exception as exc:  # noqa: BLE001 - the step then runs where it was typed, and says so: on 1 Jan 2027 a fault here went unseen
+        new, why = None, f"where it should go could not be asked ({type(exc).__name__}: {str(exc)[:120]}); report it to the config"
     if not new and not why:
         return answer
     if new:
