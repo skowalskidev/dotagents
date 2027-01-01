@@ -5,6 +5,7 @@ which choice is his, which to close. No chat is opened and nobody writes a state
   overview.py                                    print the answer for the chat and write the page behind it
   overview.py pick <n> merge|wait|close|his --member "<what a member gets>" --why "<why>" [--holds "<the one thing>"] [--until 21:15]
               [--rank money|member|inside]
+              [--answered-at <exact pasted input ISO timestamp, including date and timezone>] (wait only; display acknowledgement)
               [--ask "<question>" --option "<reply words> = <what it does>" ... --ours "<reply words>"] [--look "<name> = <picture>" ...] [--head <sha>]
                                                  the recommendation of the lead who owns the pull request, for its newest commit
   overview.py about <id of his message> <n> ...  his message was about these, though he named no number (ids: the page, behind each message)
@@ -60,7 +61,9 @@ OTHER_SIZE = re.compile(r"\b320\b|\bsmall|\bdesktop\b|\bdark\b|\bwebkit\b", re.I
 # A merge can be asked while tests, a second look or the join of main are left. While one of these is left he would answer about another version.
 UNBUILT = re.compile(r"\b(?:pictures?|videos?|screenshots?|sizes?|(?:re)?buil[dt]\w*|chang\w+|fix\w*|repairs?|designs?|copy|texts?)\b", re.I)
 NOT_TO_HIM = re.compile(r"\b(?:Simon|[Hh]e|[Hh]im|[Hh]is|Orchestrator|SHIP|gate PASS)\b")
-READ = "select coalesce(json_agg(config.overview(p.project)), '[]') from (select distinct project from config.pr where state = 'OPEN') p"
+READ = """select coalesce(json_agg(config.overview(p.project)::jsonb || jsonb_build_object('merged_numbers',
+  (select coalesce(json_agg(number), '[]') from config.pr m where m.project = p.project and m.state = 'MERGED'))), '[]')
+  from (select distinct project from config.pr where state = 'OPEN') p"""
 PICTURE = re.compile(r'!\[([^\]]*)\]\((https://[^)\s]+)\)|<img\b[^>]*?\bsrc="(https://[^"]+)"[^>]*', re.I)
 VIDEO = re.compile(r"^\s*https://github\.com/user-attachments/assets/\S+\s*$|https://[^\s)\"'>]+\.(?:mp4|mov|webm)\b|<video\b", re.I | re.M)
 SCREEN = r"\.(?:tsx|jsx|vue|svelte|css|scss|html|swift|kt|xib|storyboard|strings|xcstrings)$|(?:^|/)(?:locales?|i18n|ui-text)/"  # a project's own: `screens` in its registry entry
@@ -351,6 +354,41 @@ def dictated(said):
     return said["words"].startswith(obligations.DICTATED)
 
 
+def answer_time(text):
+    """An explicit source instant, never a time of day guessed from today's date."""
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)", text):
+        raise ValueError("--answered-at needs the exact source timestamp including date, seconds and timezone")
+    return when(text)
+
+
+def acknowledged(answer, number, text, before):
+    """Display evidence only: the lead selected a real PR-linked paste with an actual reply.
+    No interpretation of its text supplies an order, consent or a decision."""
+    source_at = answer_time(text)
+    if not isinstance(answer, dict):
+        raise ValueError("--answered-at needs the existing project overview")
+    words = his_words(answer, number)
+    sources = [(s, reply) for s, reply in words if when(s["at"]) == source_at]
+    if len(sources) != 1:
+        raise ValueError("--answered-at must match one prior pasted input for this PR")
+    source, reply = sources[0]
+    if not dictated(source) or not reply or not source_at < when(reply["at"]) <= before:
+        raise ValueError("--answered-at needs a prior pasted input and its linked reply, not the lead's words")
+    if any(when(s["at"]) > source_at for s, _ in words):
+        raise ValueError("--answered-at was reset by newer input for this PR; the lead must recheck")
+    if any(number in q["prs"] and when(q["at"]) > source_at for q in answer.get("asked") or []):
+        raise ValueError("--answered-at was reset by a newer choice for this PR")
+    if any(p["pr"] == number and p["data"]["pick"] == "his" and when(p["at"]) > source_at for p in answer.get("picks") or []):
+        raise ValueError("--answered-at was reset by a newer lead choice for this PR")
+    return source
+
+
+def merged_dependency(answer, holds):
+    """Clear only a whole dependency phrase backed by this project's verified merged state."""
+    match = re.fullmatch(r"#([1-9]\d*)(?: goes (?:in )?first|, which goes first)?[.]?", holds.strip(), re.I)
+    return int(match[1]) if match and int(match[1]) in (answer.get("merged_numbers") or []) else None
+
+
 def ordered(words, number, pasted=False):
     """When he last ordered this merge in his own words, or None: a later hold of his takes it back. Read from what he typed, each time: a
     pasted message orders nothing, and can still hold. With PASTED one counts too: only to say on the list that he answered."""
@@ -542,12 +580,28 @@ def item(answer, pr, now):
     reopened = bool(order and asked and when(asked[0]["at"]) > order and
                     any(order < when(s["at"]) < when(asked[0]["at"]) for s, _ in words))
     if order and not reopened:
-        left = trouble(pr, True) or ("" if out["group"] == "merge" or not pick else pick["data"].get("holds") or "")
+        left = trouble(pr, True) or ("" if out["group"] == "merge" or not pick or
+                                     pick["data"]["pick"] == "wait" and merged_dependency(answer, pick["data"].get("holds") or "") else pick["data"].get("holds") or "")
         said_at = f"you said merge at {clock(order, now)}"
         out.update(group="wait", ordered=True, ask="", options=[], old=False, until=None if github else out["until"], alone=bool(github) or not out["until"],
                    holds=f"GitHub alone, {said_at}: {github}" if github else f"us, {said_at}" + (f". Left: {left}" if left else ""))
-    elif pick and out["group"] == "wait" and not out["ordered"] and (at := ordered(words, number, pasted=True)) and at < when(pick["at"]):  # its lead has read the paste
-        out.update(ordered=True, holds=f"us, you pasted merge at {clock(at, now)}. Left: {out['holds']}")
+    if pick and pick["data"]["pick"] == "wait" and (dependency := merged_dependency(answer, pick["data"].get("holds") or "")):
+        # The dependency is over, not the lead's job. Keep independently observed holds.
+        recheck = f"our lead to recheck after #{dependency} merged"
+        if out["holds"] == pick["data"]["holds"]:
+            independent = trouble(pr, True) or stale
+            out.update(holds=f"{independent}. {recheck}" if independent else recheck, until=None, alone=True)
+        else:
+            out["holds"] += f". {recheck}"
+        out["until"] = None  # The old dependency estimate says nothing about the lead's next look.
+    if pick and pick["data"]["pick"] == "wait" and pick["data"].get("answered_at"):
+        try:
+            source = acknowledged(answer, number, pick["data"]["answered_at"], when(pick["at"]))
+        except ValueError:
+            pass  # Missing or superseded evidence leaves the ordinary display intact.
+        else:
+            out.update(group="wait", display_answered=True, answered_at=source["at"], ask="", ours="", options=[], old=False,
+                       holds=f"us, you pasted an answer at {clock(when(source['at']), now)}. Left: {out['holds']}")
     out["late"] = bool(out["until"] and out["until"] < now)
     import ship_evidence
     newer_material_ask = any(when(s['at']) > when(pr['seen_at']) and ship_evidence.material_request(s.get('words') or '') for s, _ in words)
@@ -567,7 +621,7 @@ def groups(answer, now):
         out[one["group"]].append(one)
     far = now + dt.timedelta(days=9999)
     for key, some in out.items():
-        some.sort(key=(lambda i: (not i["ordered"], i["rank"], i["until"] or far, -i["number"])) if key == "wait" else (lambda i: (i["rank"], -i["effect"], i["at"], i["number"])))
+        some.sort(key=(lambda i: (not (i["ordered"] or i.get("display_answered")), i["rank"], i["until"] or far, -i["number"])) if key == "wait" else (lambda i: (i["rank"], -i["effect"], i["at"], i["number"])))
     return out
 
 
@@ -768,7 +822,7 @@ def reply(answers, now, page="", away=""):
             continue
         got = groups(answer, now)
         asks = sorted((one for key in QUESTIONS for one in got[key]), key=lambda one: (not one["ours"].startswith("merge "), one["ours"].startswith("close ")))
-        told, rest = [i for i in got["wait"] if i["ordered"]], [i for i in got["wait"] if not i["ordered"]]
+        told, rest = [i for i in got["wait"] if i["ordered"] or i.get("display_answered")], [i for i in got["wait"] if not (i["ordered"] or i.get("display_answered"))]
         seen = min((when(p["seen_at"]) for p in answer.get("prs") or []), default=now)
         old = (now - seen).total_seconds() > OLD_READ_S
         link = lambda one: f"[#{one['number']}]({one['url']})"  # noqa: E731
@@ -782,7 +836,7 @@ def reply(answers, now, page="", away=""):
             # "say" stands before it because bin/typed_messages.py takes a long line of ours for his only when we asked him to say it.
             out += ["", "For all our picks at once, say:", "```", "; ".join([f"{verb} {', '.join(some)}" for verb, some in (("merge", merges), ("close", closes)) if some] + rest_of), "```"]
         if told:
-            out += ["", "**You answered, nothing needed:** " + ", ".join(link(i) + (f" ~{clock(i['until'], now)}" if i["until"] and not i["late"] else "") for i in told) + "."]
+            out += ["", "**You answered, nothing needed:** " + ", ".join(link(i) + (f" (source {clock(when(i['answered_at']), now)})" if i.get("answered_at") else "") + (f" ~{clock(i['until'], now)}" if i["until"] and not i["late"] else "") for i in told) + "."]
         if rest:
             out += ["", "**Not for you yet** (times are guesses)", *(f"- {link(i)} {i['member'].rstrip('.')}: {i['holds'].rstrip('.')}{'' if i['alone'] else about_time(i, now, '')}." for i in rest)]
         out.append("")
@@ -1037,9 +1091,14 @@ def until(text, now=None):
     return at.astimezone(dt.timezone.utc).isoformat()
 
 
-def pick_data(pick, member, why, head, holds="", until_at="", ask="", options=(), ours="", rank="", look=(), pictures=()):
+def pick_data(pick, member, why, head, holds="", until_at="", ask="", options=(), ours="", rank="", look=(), pictures=(), answered_at=""):
     """The body of a pick, or ValueError with what is missing or too long."""
     said = {"pick": pick, "member": member, "why": why, "head": head, "holds": holds, "until": until_at, "ask": ask, "ours": ours, "rank": rank, "look": look}
+    if answered_at:
+        answer_time(answered_at)
+        if pick != "wait":
+            raise ValueError("--answered-at is a display-only lead acknowledgement on a wait pick")
+        said["answered_at"] = answered_at
     named = [(name.strip(), path.strip()) if path else ("", name.strip()) for name, _, path in (one.partition(" = ") for one in look)]
     look = [path for _, path in named]
     said["look"] = [{"name": name or ("today and every option" if pick == "his" else "before and after"), "url": path} for name, path in named]
@@ -1128,7 +1187,7 @@ def main(argv=None):
     pick.add_argument("pick", choices=["merge", "wait", "close", "his"])
     for name in ("--member", "--why"):
         pick.add_argument(name, required=True)
-    for name in ("--holds", "--until", "--ask", "--ours", "--head"):
+    for name in ("--holds", "--until", "--ask", "--ours", "--head", "--answered-at"):
         pick.add_argument(name, default="")
     for name in ("--option", "--look"):
         pick.add_argument(name, action="append", default=[])
@@ -1156,15 +1215,30 @@ def main(argv=None):
             print(json.dumps({"ok": True, **send_prs(root, work_queue.read_pr_cache(root, monitoring_only.origin_slug(root)))}))
             return 0
         if args.verb == "pick":
+            acknowledged_head = ""
+            if args.answered_at:
+                # Reuse the existing project overview, and validate before writing the lead's pick.
+                if args.pick != "wait":
+                    raise ValueError("--answered-at is only for wait")
+                import record_sync
+                profile = db.profile_here(root)
+                source = db.query(profile, db.login_for(profile), f"select config.overview({db.literal(record_sync.project(root))});")
+                acknowledged(source, args.number, args.answered_at, dt.datetime.now(dt.timezone.utc))
+                row = next((p for p in source.get("prs") or [] if p["number"] == args.number), None)
+                if not row:
+                    raise ValueError("--answered-at needs an existing open PR pick")
+                if not any(p["pr"] == args.number for p in source.get("picks") or []):
+                    raise ValueError("--answered-at needs an existing lead pick")
+                acknowledged_head = row["head"]
             if args.pick == 'merge' or args.ours.startswith('merge '):
                 import ship_evidence
                 import monitoring_only
                 rows = ship_evidence.observe_current(str(root), monitoring_only.origin_slug(root), args.number, args.head)
                 if rows:
                     raise ValueError(ship_evidence.refresh_reason(rows))
-            code, said = add(root, "pick", [args.number], pick_data(args.pick, args.member, args.why, args.head or newest_head(root, args.number), args.holds,
+            code, said = add(root, "pick", [args.number], pick_data(args.pick, args.member, args.why, args.head or acknowledged_head or newest_head(root, args.number), args.holds,
                                                                   until(args.until) if args.until else "", args.ask, args.option, args.ours, args.rank, args.look,
-                                                                  pictures_of(root, args.number) if any(path.startswith("https://") for path in args.look) else ()))
+                                                                  pictures_of(root, args.number) if any(path.startswith("https://") for path in args.look) else (), args.answered_at))
         else:
             code, said = add(root, "about", args.numbers, reply_to=str(args.said))
         said.pop("rows", None)
