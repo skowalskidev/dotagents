@@ -104,6 +104,18 @@ meter as the stop, per plan. The rest waits and starts again when the pace fits;
 machines with room would have emptied a shared plan days before its reset. TEST: `bin/work_queue.test.py test_a_plan_used_too_fast_holds_normal_work_and_lets_high_work_start`.
 DO set a limit he types for a while at once: `quota_resume.py stop-at 98 --words "<what he typed>"`. It holds for the one plan he
 means (`--runtime`, `--account`; default the one signed in) and ends when its week resets, or at `--hours`.
+Simon's words, 2027-01-01: "go to 100 i already told you".
+DO accept an explicitly typed Claude stop above 98 through 100 inclusive only for the exact signed-in account and
+organization with extra usage explicitly OFF. Check both when writing the occasion and whenever its threshold is used:
+native nonsecret `oauthAccount.hasExtraUsageEnabled` is false, and
+`cachedUsageUtilization.utilization.extra_usage` has `is_enabled` false and `user_disabled` true.
+The cache's nonempty `accountUuid` must equal `oauthAccount.accountUuid`; its epoch-millisecond `fetchedAtMs`
+must be no more than 30 minutes old and not in the future. Missing, malformed, conflicting, stale or different-login
+metadata grants no higher stop. Keep the exact native typed-word check, its number and expiry; defaults stay 95,
+lower typed limits still hold, and Codex's typed ceiling and credit guard stay 98. No extra usage is enabled by this command.
+TEST: `bin/quota_resume.test.py test_claude_can_reach_100_only_with_fresh_exact_extra_usage_off` replays
+99.x starting and 100 stopping, OFF/on/unknown/conflicting data, cache identity and age, account/organization mismatch,
+different numbers, absent native words, expiry, malformed rows and Codex's unchanged ceiling.
 A plan that also carries a service (a bot that runs by itself) comes last for new work, up to the same stop. Ten points before it the
 lead gets one line per reset: he can move the bot's login. After a move: `subscription_balance.py service "<name>" "<plan>"`.
 His words, 2026-12-23: "you can go to 98 usage then it resets at 6am".
