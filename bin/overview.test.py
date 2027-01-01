@@ -235,12 +235,12 @@ class Groups(unittest.TestCase):
             "1400 b": True, "B for #1400 please": True, "#1400: option a": True, "for 1400 I want B, and 77 a": True, "b": True, "silent for 1400": True, "give 1400 a better look": False,
             "1400: a or b?": False, "not silent for 1400": False, "1400 looks wrong": False})
 
-    def test_a_merge_he_pasted_is_told_as_answered_and_orders_nothing(self):
+    def test_a_later_wait_pick_alone_does_not_acknowledge_a_pasted_answer(self):
         import obligations
         key, one = self.one(pr(1), picks=[pick(1, "wait", minutes=-2, holds="two repairs")], said=[said("a", -5, obligations.DICTATED + "merge if ready https://github.com/o/r/pull/1", prs=[1])])
         red = self.one(pr(1, red=["unit"]), picks=[pick(1, minutes=-2)], said=[said("a", -5, obligations.DICTATED + "merge if ready https://github.com/o/r/pull/1", prs=[1])])
-        self.assertEqual((red[0], red[1]["ordered"], red[1]["holds"].split(". ")[1]), ("wait", True, "Left: a fix for the check unit"), "its lead says merge, and GitHub not yet")
-        self.assertEqual((key, one["ordered"], one["holds"]), ("wait", True, f"us, you pasted merge at {ov.clock(NOW - dt.timedelta(minutes=5), NOW)}. Left: two repairs"))
+        self.assertEqual((red[0], red[1]["ordered"], red[1]["holds"]), ("wait", False, "a fix for the check unit"))
+        self.assertEqual((key, one["ordered"], one["holds"]), ("wait", False, "two repairs"))
 
     def test_without_a_pick_we_say_our_own_guess_and_its_reason(self):
         for row, words in ((pr(1), "a lead's look. Our guess: merge, because nothing conflicts and its checks are green"), (pr(1, state="none"), "no check is red"),
@@ -279,6 +279,134 @@ class Groups(unittest.TestCase):
         facts = answer([pr(1), pr(2)], said=[said("a", -9, prs=[1]), said("b", -8, "menu back"), said("c", -7, "B", reply_to="r")],
                        about=[{"said": "b", "prs": [2]}], asked=[{"id": "q", "at": at(-30), "prs": [2], "reply": "r", "words": "A or B?", "data": {}}])
         self.assertEqual([[s["id"] for s, _ in ov.his_words(facts, n)] for n in (1, 2)], [["a"], ["b", "c"]])
+
+
+class ReviewedWaits(unittest.TestCase):
+    """Synthetic display facts. None of these fixtures provides execution authority."""
+
+    def fixture(self, **more):
+        import obligations
+        return answer([pr(17)], picks=[pick(17, "wait", minutes=-2, holds="last checks", answered_at=at(-10))],
+                      said=[said("paste", -10, obligations.DICTATED + "Merge PR #17 if the checks and your review pass.", prs=[17])],
+                      replied=[{"to": "paste", "at": at(-9), "words": "I read the condition and will recheck it."}], **more)
+
+    def test_explicit_review_shows_source_time_without_order_question_or_combined_word(self):
+        row = self.fixture()
+        before = json.dumps(row, sort_keys=True)
+        one = ov.item(row, row["prs"][0], NOW)
+        text = ov.reply([row], NOW)
+        self.assertTrue(one["display_answered"])
+        self.assertFalse(one["ordered"])
+        self.assertIsNone(ov.ordered(ov.his_words(row, 17), 17))
+        self.assertIn(f"**You answered, nothing needed:** [#17](https://github.com/o/r/pull/17) (source {ov.clock(ov.when(at(-10)), NOW)})", text)
+        self.assertEqual(one["answered_at"], at(-10), "the full source timestamp remains evidence")
+        self.assertIn("last checks", ov.line(one, NOW))
+        self.assertNotIn("Merge it?", text)
+        self.assertNotIn("For all our picks at once", text)
+        self.assertNotIn("```", text)
+        self.assertEqual(json.dumps(row, sort_keys=True), before, "the source facts never change")
+
+    def test_acknowledgement_requires_real_prior_paste_for_this_pr_and_linked_reply(self):
+        import copy
+        good = self.fixture()
+        self.assertEqual(ov.acknowledged(good, 17, at(-10), ov.when(at(-2)))["id"], "paste")
+        for mutate in (lambda r: r.update(said=[]), lambda r: r.update(replied=[]),
+                       lambda r: r["said"][0].update(prs=[18]),
+                       lambda r: r["said"][0].update(words="The lead says you answered"),
+                       lambda r: r["replied"][0].update(to="other"),
+                       lambda r: r["replied"][0].update(at=at(-1)),
+                       lambda r: r["said"].append({**r["said"][0], "id": "ambiguous", "words": r["said"][0]["words"] + " another input"})):
+            row = copy.deepcopy(good)
+            mutate(row)
+            with self.assertRaises(ValueError):
+                ov.acknowledged(row, 17, at(-10), ov.when(at(-2)))
+            self.assertFalse(ov.item(row, row["prs"][0], NOW).get("display_answered"))
+        for stamp in (at(-11), "14:50", "2026-12-30T14:50:00", "2026-12-30", "invalid"):
+            with self.assertRaises(ValueError):
+                ov.acknowledged(good, 17, stamp, ov.when(at(-2)))
+
+    def test_newer_doubt_hold_or_choice_resets_only_display_acknowledgement(self):
+        import copy
+        for words in ("Is #17 still right?", "Hold #17", "Choose the other option for #17"):
+            row = self.fixture()
+            row["said"].append(said("new", -1, words, prs=[17]))
+            self.assertFalse(ov.item(row, row["prs"][0], NOW).get("display_answered"))
+        for time in (-5, -1):
+            row = self.fixture()
+            row["asked"] = [{"id": "choice", "at": at(time), "prs": [17], "reply": "r", "words": "Keep or close?",
+                             "data": {"options": [{"reply": "keep 17", "effect": "keep"}], "pick": "keep 17"}}]
+            self.assertFalse(ov.item(row, row["prs"][0], NOW).get("display_answered"))
+        row = copy.deepcopy(self.fixture())
+        row["picks"] = [pick(17, "his", minutes=-1, ask="Keep or close?", ours="keep 17", options=[{"reply": "keep 17", "effect": "keep"}])]
+        self.assertFalse(ov.item(row, row["prs"][0], NOW).get("display_answered"))
+
+    def test_lead_flag_is_wait_only_and_retains_normal_holds(self):
+        body = ov.pick_data("wait", "Gets 17", "it helps", "h1", holds="last checks", answered_at=at(-10))
+        self.assertEqual((body["answered_at"], body["holds"]), (at(-10), "last checks"))
+        for kind in ("merge", "close", "his"):
+            with self.assertRaises(ValueError):
+                ov.pick_data(kind, "Gets 17", "it helps", "h1", holds="last checks", answered_at=at(-10))
+        with self.assertRaises(ValueError):
+            ov.pick_data("wait", "Gets 17", "it helps", "h1", answered_at=at(-10))
+
+    def test_cli_validates_the_source_before_writing_even_with_an_explicit_head(self):
+        row = self.fixture()
+        argv = ["pick", "17", "wait", "--member", "Gets 17", "--why", "it helps", "--holds", "last checks", "--head", "h1", "--answered-at", at(-10)]
+        with mock.patch.object(ov.db, "profile_here", return_value="own"), mock.patch.object(ov.db, "login_for", return_value="example"), \
+             mock.patch("record_sync.project", return_value="o/r"), mock.patch.object(ov.db, "query", return_value=row) as query, \
+             mock.patch.object(ov, "newest_head") as newest, mock.patch.object(ov, "add", return_value=(0, {"ok": True})) as add, mock.patch("sys.stdout"):
+            self.assertEqual(ov.main(argv), 0)
+            self.assertEqual(query.call_count, 1)
+            self.assertIn("config.overview('o/r')", query.call_args.args[2])
+            self.assertEqual(add.call_args.args[3]["answered_at"], at(-10))
+            newest.assert_not_called()
+            add.reset_mock()
+            row["said"] = []
+            self.assertEqual(ov.main(argv), ov.db.WRONG)
+            add.assert_not_called()
+            row["said"] = self.fixture()["said"]
+            row["picks"] = []
+            self.assertEqual(ov.main(argv), ov.db.WRONG)
+            add.assert_not_called()
+
+    def test_verified_merged_only_dependency_falls_away_to_the_same_lead(self):
+        for phrase in ("#42", "#42 goes in first", "#42 goes first", "#42, which goes first"):
+            row = answer([pr(17)], picks=[pick(17, "wait", holds=phrase, until=at(-30))])
+            row["picks"][0]["by"] = "private-session"
+            row["merged_numbers"] = [42]
+            one = ov.item(row, row["prs"][0], NOW)
+            self.assertEqual((one["group"], one["ordered"], one["until"], one["late"]), ("wait", False, None, False))
+            self.assertEqual(one["holds"], "our lead to recheck after #42 merged")
+            text = ov.reply([row], NOW)
+            self.assertIn("lead to recheck", text)
+            self.assertNotIn("For all our picks", text)
+            self.assertNotIn("no time yet", text)
+            self.assertNotIn(row["picks"][0]["by"] + " to recheck", text)
+
+    def test_unknown_closed_missing_or_other_project_never_clears_dependency(self):
+        for extra in ({}, {"merged_numbers": []}, {"merged_numbers": [43]}, {"closed_numbers": [42]}):
+            row = {**answer([pr(17)], picks=[pick(17, "wait", holds="#42 goes in first")]), **extra}
+            self.assertEqual(ov.item(row, row["prs"][0], NOW)["holds"], "#42 goes in first")
+        own = answer([pr(17)], picks=[pick(17, "wait", holds="#42")])
+        other = {"project": "other/repo", "prs": [], "merged_numbers": [42]}
+        self.assertIn("#42", ov.reply([own, other], NOW))
+        self.assertEqual(ov.item(own, own["prs"][0], NOW)["holds"], "#42")
+
+    def test_independent_holds_and_checks_survive_a_merged_dependency(self):
+        for phrase in ("#42 and last checks", "#42 goes in first; keep the hold", "https://github.com/other/repo/pull/42", "#42, which goes first, then review"):
+            row = {**answer([pr(17)], picks=[pick(17, "wait", holds=phrase)]), "merged_numbers": [42]}
+            self.assertEqual(ov.item(row, row["prs"][0], NOW)["holds"], phrase)
+        row = {**answer([pr(17, red=["unit"])], picks=[pick(17, "wait", holds="#42")]), "merged_numbers": [42]}
+        self.assertIn("a fix for the check unit", ov.item(row, row["prs"][0], NOW)["holds"])
+        row["said"] = [said("order", -5, "merge 17", prs=[17]), said("hold", -1, "don't merge 17", prs=[17])]
+        one = ov.item(row, row["prs"][0], NOW)
+        self.assertFalse(one["ordered"])
+        self.assertEqual(one["group"], "wait")
+
+    def test_existing_query_adds_only_project_scoped_verified_merged_numbers(self):
+        self.assertIn("m.project = p.project and m.state = 'MERGED'", ov.READ)
+        self.assertIn("'merged_numbers'", ov.READ)
+        self.assertNotIn("state = 'CLOSED'", ov.READ)
 
 
 class Reply(unittest.TestCase):
