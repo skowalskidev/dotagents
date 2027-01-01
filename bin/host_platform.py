@@ -504,15 +504,44 @@ def _mac_cpu():
     return idle, swap_rate_mib_s(pages, swap_pages(), time.monotonic() - start)
 
 
+def upkeep_idle_percent(sample=True):
+    """Reuse a raw local CPU reading from the last 30 s. Only upkeep that may wait takes a new
+    bounded sample; a zero-wait pass never adds a probe to a prompt. Share it through the existing samples file."""
+    import math
+    try:
+        at, idle = json.loads(samples_path().read_text())[-1]
+        if (type(at) in (int, float) and type(idle) in (int, float) and math.isfinite(at) and
+                math.isfinite(idle) and 0 <= time.time() - at <= 30 and 0 <= idle <= 100):
+            return idle
+    except (OSError, ValueError, TypeError, IndexError, KeyError):
+        pass
+    return smoothed_idle(mac_idle_percent()) if sample else None
+
+
 def step_aside(what, seconds=3600):
     """Our own upkeep on the Mac he works at: it waits while his share is short (machine_allocator.share_short), `seconds` at the longest,
-    and then runs in the background class, for the processor and the disk. Nothing on another system. Returns whether his share is
+    or its measured CPU is full, then runs in the background class, for the processor and the disk. Nothing on another system. Returns whether his share is
     free now. The wait is in this program, so it ends with it."""
     if platform.system() != 'Darwin' or os.environ.get('AGENT_STEP_ASIDE') == 'off':
         return True
     import machine_allocator
     until, told = time.monotonic() + seconds, False
-    while (why := machine_allocator.share_short()) and (left := until - time.monotonic()) > 0:
+    his = machine_allocator.his_mac()
+    while True:
+        why = machine_allocator.share_short()
+        if not why and his:
+            try:
+                # One local one-second sample, bounded to five seconds. No fleet/account probe or
+                # nested capacity command, and no credit for CPU that background work really uses.
+                idle = upkeep_idle_percent(sample=until - time.monotonic() >= 5)
+                cores = os.cpu_count() or 1
+                if idle is not None:
+                    why = machine_allocator.processor_full(cores, cores * (100 - idle) / 100, his=True)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                pass  # an unavailable CPU reading adds no wait; the memory brake above still holds
+        left = until - time.monotonic()
+        if not why or left <= 0:
+            break
         if not told:
             print('%s waits: %s; up to %d min' % (what, why, round(seconds / 60)), file=sys.stderr, flush=True)
         told = True

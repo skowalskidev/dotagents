@@ -908,9 +908,9 @@ def local_overlay(answers, cwd, now, *, session=None, path=None):
                 break
     if not verified:
         return answers
-    since = now.astimezone(ZONE).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-    said, replies, _, _ = live.read(str(path), since, replay=True)
-    display = {at: text for at, text in getattr(said, "display", {}).items() if at.timestamp() >= since}
+    # The complete page survives midnight. history_reply alone limits the compact chat to today.
+    said, replies, _, _ = live.read(str(path), 0, replay=True)
+    display = getattr(said, "display", {})
     if not display:
         return answers
     def safe(text):
@@ -940,20 +940,30 @@ def local_overlay(answers, cwd, now, *, session=None, path=None):
     cutoffs = set(getattr(replies, "boundaries", set())) | set(display)
     first = min(question_at, default=None)
     # Direct human windows survive leading nonhuman context. A later peer input ends the window after the first assistant text.
-    targets = {}
     humans = sorted(display)
-    for index, human in enumerate(humans):
-        end = humans[index + 1] if index + 1 < len(humans) else now + dt.timedelta(seconds=1)
-        visible = [(at, text) for at, text in replies if human < at < end]
-        if not visible:
-            continue
-        first_reply = visible[0][0]
-        stop = min((at for at in cutoffs if first_reply < at < end and at not in display), default=end)
-        targets.update({at: question_at.get(human) for at, _ in visible if at < stop})
+    boundaries_ = sorted(cutoffs - set(display))
+    human_index = boundary_index = 0
+    first_reply, stopped = None, False
+    end = now + dt.timedelta(seconds=1)
+    # Both replay streams are chronological. Walk each once, including unsafe input
+    # boundaries so filtered questions never donate their replies to an earlier one.
     for at, words in replies:
+        while human_index + 1 < len(humans) and humans[human_index + 1] <= at:
+            human_index += 1
+            first_reply, stopped = None, False
+        while boundary_index < len(boundaries_) and boundaries_[boundary_index] <= at:
+            if first_reply is not None and boundaries_[boundary_index] > first_reply:
+                stopped = True
+            boundary_index += 1
+        human = humans[human_index]
+        to = None
+        if human < at < end:
+            if first_reply is None:
+                first_reply = at
+            if not stopped:
+                to = question_at.get(human)
         if not first or at <= first or not safe(words):
             continue
-        to = targets.get(at)
         final = at in replies.completed
         matching = [r for r in prior_replies.get(message_time(at.isoformat()), []) if
                     r["words"].strip() == words.strip() or final and
