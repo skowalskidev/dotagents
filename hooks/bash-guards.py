@@ -475,6 +475,39 @@ def through_the_gate(answer: dict, payload: dict) -> dict:
     return {**answer, "hookSpecificOutput": {"hookEventName": EVENT, **said, "updatedInput": changed}}
 
 
+PHONE_NAMES = re.compile(r"simctl|xcodebuild|-sim\b|\b(?:axe|idb|ios)\b|(?:sh|node|python3?) \S*(?:tmp/|\.context/|\$)\S*\.(?:sh|mjs|py)")  # a rough first look; run_there.is_step decides
+
+
+def to_the_phone_mac(answer: dict, payload: dict) -> dict:
+    """The same answer, with a simulator or Xcode step moved to the Mac the placer names (bin/run_there.py --sim), or one line that says why it runs on
+    this one. Simon, 1 Jan 2027: "the config by default should use the Mac mini for the simulator ... that should happen by default". It refuses nothing."""
+    given, said = payload.get("tool_input"), answer.get("hookSpecificOutput") or {}
+    text = given.get("command") if isinstance(given, dict) else None
+    if (payload.get("tool_name") != "Bash" or not isinstance(text, str) or not PHONE_NAMES.search(text) or said.get("permissionDecision") or answer.get("continue") is False
+            or said.get("updatedInput", given).get("command") != text or os.environ.get("LOCAL_CAPACITY_RUN_ROOT")):
+        return answer
+    sys.path.insert(0, str(ROOT / "bin"))
+    try:
+        import run_there
+        new, why = run_there.sim_step(text, payload.get("cwd") or os.getcwd(), str(payload.get("session_id") or ""))
+    except Exception:  # noqa: BLE001 - the step then runs where it was typed
+        return answer
+    if not new and not why:
+        return answer
+    if new:
+        changed = {**given, **said.get("updatedInput", {}), "command": new}
+        if not given.get("run_in_background") and os.environ.get("AGENT_HOOK_HOST") != "codex":
+            own = given.get("timeout") if isinstance(given.get("timeout"), (int, float)) else 120_000
+            changed["timeout"] = max(own, min(600_000, own + 300_000))
+        said = {**said, "updatedInput": changed}
+        why = ("This step runs on the Mac for simulators: its device and built app are there, each further step of this folder goes there too, new files come back. "
+               "To look at its devices: python3 ~/.agents/bin/run_there.py --sim -- 'xcrun simctl list devices'")
+    else:
+        why = "This simulator step runs on this Mac: " + why
+    note = "\n\n".join(filter(None, [said.get("additionalContext"), why]))
+    return {**answer, "hookSpecificOutput": {"hookEventName": EVENT, **said, "additionalContext": note}}
+
+
 def main() -> int:
     signal.alarm(ENDS_AFTER)
     after = sys.argv[1:] == ["after"]
@@ -497,7 +530,7 @@ def main() -> int:
     answer = combine_after(runs) if after else combine(runs, given if isinstance(given, dict) else {})
     if not after:
         try:
-            answer = through_the_gate(answer, payload)
+            answer = through_the_gate(to_the_phone_mac(answer, payload), payload)
         except Exception as exc:  # noqa: BLE001 - the command runs as typed, as it did before
             print(f"bash-guards: the gate was not asked: {type(exc).__name__}", file=sys.stderr)
     if answer:

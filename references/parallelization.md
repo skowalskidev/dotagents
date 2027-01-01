@@ -577,9 +577,10 @@ regressions replay a worker at five times its core count beside a cool capable w
   before and after.
 - **DO place an iOS or Android task in two stages:** `place --kind ios --stage code` for edits, unit and
   web tests, review, CI waits and PR work, which run on any machine (usually the server), and
-  `place --kind ios --stage native` only for the simulator, emulator or Xcode step, which runs on the Mac
-  under a `native-slot.sh` lease. The code-stage worker hands the native step to the Mac with a pushed
-  branch and a brief (`/sk:work-handoff-prepare-and-pickup`). TEST: an iOS task's code stage is placed
+  `place --kind ios --stage native` only for the simulator, emulator or Xcode step, which runs on the strongest Mac with room
+  under a `native-slot.sh` lease, the Mac he works at last. Typed on his Mac such a command goes there by itself
+  (`references/ios-simulator.md` § Where it runs); from Linux, hand the step over with a pushed branch and a brief
+  (`/sk:work-handoff-prepare-and-pickup`). TEST: an iOS task's code stage is placed
   without the `ios-simulator` filter; only its native stage needs the Mac.
 - **Hard filters, never traded for speed:**
   - Platform: an iOS task needs `ios-simulator` (a Mac with Xcode); an Android emulator task needs
@@ -1668,8 +1669,8 @@ DO name ticket work flat, key first, lowercase, no username: branch = folder = s
 anywhere in the branch name; Conventional Branch requires lowercase. A repo hook that reads the key from
 the branch case-sensitively (`/ABC-[0-9]+/`) misses a lowercase key: fix that in the project by PR, never
 from this config.
-DO keep one branch on one machine: push before moving it, and keep iOS and simulator work on the Mac
-(`references/ios-simulator.md`). Each worktree still claims its own port lane (`bin/port-slot.sh --claim`)
+DO keep one branch on one machine: push before moving it. Its simulator steps run where `references/ios-simulator.md` § Where it runs puts them.
+Each worktree still claims its own port lane (`bin/port-slot.sh --claim`)
 and heavy work holds a native-slot lease (`bin/native-slot.sh`); a second machine never shares a lane.
 DO put env files a new worktree needs in the project's `.worktreeinclude` through a project PR, never by
 hand-copying `.env` files.

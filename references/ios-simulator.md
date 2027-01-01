@@ -12,6 +12,19 @@ Run ONE device machine-wide: the capacity owner's `MAX_BOOTED_SIMULATORS` keeps 
 Use ONE persistent warmed device named `agent` for every task: find it, never create a fresh one (§ One warmed agent device).
 TEST: the run records each native activity and its evidence separately from skipped native work and its reason.
 
+## Where it runs
+
+Goal: his Mac stays free; a simulator and a build are the heaviest steps there are (Simon, 1 Jan 2027: "it should upload work to remotes 1st").
+- On the Mac he works at, the hook before a command moves each simulator or Xcode step to the Mac the placer names (`bin/run_there.py --sim`): same folder state,
+  files it names in `/tmp`, `.context` and `~/.local/state/agents/worker-reports` go along (written reports don't), new ones come back, this Mac's device ids are
+  changed to the same-named device there, and the app there reaches the local servers of this Mac that a step or `Local.xcconfig` names, until 5 minutes after
+  the last step. Type it as always. All steps of a folder stay on one Mac for 6 hours, since the built app is there.
+- It takes and gives back that Mac's simulator claim by itself. A device left on goes off after 30 minutes without a step.
+- `simctl list` typed alone looks at this Mac; that Mac's devices: `python3 ~/.agents/bin/run_there.py --sim -- 'xcrun simctl list devices'`.
+- A device command takes about 3 s more, a build or a script about 10 s: put a walk in one script.
+- It stays here when that Mac is full, down or lacks what the step needs (a file only this Mac has, `docker`, `hc` or `gh` in the same command), and for signing, an upload, the iPhone
+  itself or a window he looks at; the hook says which. A reason it can't see: `AGENT_SIM_HERE="<why>" <command>`.
+
 ## Use the project's one proven recipe
 
 DO run simulator work through the project's ONE recorded recipe: one command or script that builds

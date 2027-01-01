@@ -93,6 +93,27 @@ class Runner(unittest.TestCase):
         refused = self.ask(one, self.guard("no.py", DENY % "no"), tool_input=given)["hookSpecificOutput"]
         self.assertNotIn("updatedInput", refused)
 
+    def test_a_simulator_step_is_moved_or_says_why_it_stays_and_no_answer_gets_weaker(self):
+        sys.path.insert(0, str(HERE.parent / "bin"))
+        import run_there
+
+        def said(answer, *guards, command="xcrun simctl boot x", **more):
+            payload = dict(session_id="abc-1", tool_name="Bash", cwd="/", tool_input=dict(command=command, **more))
+            with patch.object(run_there, "sim_step", side_effect=answer if isinstance(answer, Exception) else None, return_value=answer) as asked:
+                got = bg.to_the_phone_mac(self.ask(*guards, tool_input=payload["tool_input"]) if guards else {}, payload)
+            return got.get("hookSpecificOutput"), asked.called
+        with patch.dict(os.environ):
+            os.environ.pop("LOCAL_CAPACITY_RUN_ROOT", None)
+            moved, _ = said(("there 'x'", ""))
+            self.assertEqual((moved["updatedInput"], "permissionDecision" in moved), ({"command": "there 'x'", "timeout": 420000}, False))
+            stays, _ = said((None, "phone-mac: does not answer"))
+            self.assertEqual(stays, {"hookEventName": "PreToolUse", "additionalContext": "This simulator step runs on this Mac: phone-mac: does not answer"})
+            self.assertEqual(said((None, ""))[0], None)
+            self.assertEqual(said(OSError("no"))[0], None, "a fault here never stops the step")
+            self.assertEqual(said(("there", ""), command="ls -la")[1], False, "another command asks nobody")
+            denied, asked = said(("there", ""), self.guard("one.py", DENY % "no"))
+            self.assertEqual((denied["permissionDecision"], asked), ("deny", False))
+
     def test_a_heavy_step_goes_through_the_gate_and_no_answer_gets_weaker(self):
         def said(command, *guards, **more):
             payload = dict(session_id="abc-1", tool_name="Bash", tool_input=dict(command=command, description="d", **more))

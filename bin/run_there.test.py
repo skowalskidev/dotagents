@@ -39,7 +39,7 @@ class RunThere(unittest.TestCase):
         self.repo = self.home / "dev/shop"
         (self.other / "dev/shop/node_modules/pkg").mkdir(parents=True)
         (self.other / ".agents/bin").mkdir(parents=True), (self.other / ".local/bin").mkdir(parents=True)
-        (self.other / ".agents/bin/local-capacity.py").write_text("import os, sys\ni = sys.argv.index('--')\nprint('line:', *sys.argv[1:i], flush=True)\nos.execvp(sys.argv[i + 1], sys.argv[i + 1:])\n")
+        (self.other / ".agents/bin/local-capacity.py").write_text("import os, sys\nhome = os.path.expanduser('~')\nif sys.argv[1] in ('claim-sim', 'release-sim'):\n    open(home + '/claims', 'a').write(' '.join(sys.argv[1:]) + '\\n')\n    sys.exit(os.path.exists(home + '/taken') and 'taken by chat-2')\ni = sys.argv.index('--')\nprint('line:', *sys.argv[1:i], flush=True)\nos.execvp(sys.argv[i + 1], sys.argv[i + 1:])\n")
         npm = self.other / ".local/bin/npm"
         npm.write_text('#!/bin/bash\necho "$PWD $*" >> "$HOME/npm"; mkdir -p node_modules; echo "$PWD" > "$(git rev-parse --git-path hooks)/pre-commit"\n'), npm.chmod(0o755)
         self.enter(mock.patch.dict(os.environ, {"HOME": str(self.home), "CLAUDE_CODE_SESSION_ID": "chat-1", "AGENT_TASK_PRIORITY": "low", "AGENT_HEAVY_HOLD_FILE": str(t / "none")}))
@@ -125,6 +125,186 @@ class RunThere(unittest.TestCase):
 
     def test_one_repo_in_every_spelling(self):
         self.assertEqual({there.slug(u) for u in ("https://github.com/Acme/shop.git", "git@github.com:acme/shop", "ssh://git@github.com/Acme/Shop.git/")}, {"acme/shop"})
+
+    SIM = "xcrun simctl boot 11111111-1111-1111-1111-111111111111"
+
+    def step(self, text, place=None, cwd=None, his=True):
+        """What the hook gets for TEXT, with the placer's answer PLACE."""
+        answer = place or {"placements": [{"name": "phone-mac", "local": False}], "refused": {}, "busy": {"desk-mac": "comes last"}}
+        real = subprocess.run
+
+        def run(argv, *more, **kw):
+            if "place" in argv:
+                return subprocess.CompletedProcess(argv, 0, there.json.dumps(answer), "")
+            return real(argv, *more, **kw)
+        with mock.patch.object(there.machine_allocator, "his_mac", return_value=his), mock.patch.object(there.subprocess, "run", run), \
+                mock.patch.object(there.machine_allocator, "closed", return_value=None), \
+                mock.patch.object(there.boundaries, "profile_of", return_value="w"), mock.patch.object(there.boundaries, "profiles", return_value={"w": {"class": "work"}}):
+            return there.sim_step(text, str(cwd or self.repo))
+
+    def test_a_simulator_or_xcode_step_goes_to_the_mac_the_placer_names(self):
+        walk = Path(tempfile.mkdtemp(dir="/tmp")) / "walk.sh"
+        self.addCleanup(there.__dict__.get("shutil", __import__("shutil")).rmtree, walk.parent)
+        walk.write_text("set -e\nxcrun simctl launch booted app.x\n")
+        (self.repo / "ios").mkdir()
+        for text in (self.SIM, "cd no-such-folder; xcrun simctl boot x", "cd ios && xcodebuild test -scheme App", "U=$(xcrun simctl list devices | grep agent); xcrun simctl boot $U", f"cd {self.repo} && timeout 60 xcrun simctl io booted screenshot a.png",
+                     "bash -c 'cd ios; xcodebuild build'", f"bash {walk}", f"S={walk.parent}; bash $S/walk.sh", "axe tap --label Next",
+                     f"cat > {walk.parent}/new.sh <<'E'\nxcrun simctl boot x\nE\nbash {walk.parent}/new.sh", "python3 ~/.agents/bin/local-capacity.py claim-sim --udid x --owner y"):
+            new, why = self.step(text)
+            self.assertIsNotNone(new, text)
+            self.assertIn("--sim --on phone-mac --dir " + str(self.repo), new)
+            self.assertEqual(there.shlex.split(new)[-1], text)
+
+    def test_a_command_that_only_speaks_of_simulators_stays_as_it_is(self):
+        for text in ("grep -rn 'xcrun simctl boot' references", "rg simctl", 'hc send t1 "then xcrun simctl boot it"', "cat > brief.md <<'E'\nxcrun simctl boot x\nE\ngit status",
+                     "git log --grep ios", "date; xcrun simctl list devices | grep Booted", "xcodebuild -version", "axe tap --help", "python3 ~/.agents/bin/local-capacity.py status", "ls ios"):
+            self.assertEqual(self.step(text), (None, ""), text)
+        self.assertEqual(self.step(self.SIM, his=False), (None, ""), "a Mac for agents runs it itself")
+
+    def test_what_belongs_to_this_mac_stays_and_says_why(self):
+        (self.home / "notes.txt").write_text("x")
+        for text, why in (("cd ios && xcodebuild archive -scheme App", "signs"), (self.SIM + " && open -a Simulator", "window"), ("git commit -qm x && xcodebuild build", "changes something here"),
+                          ("cd ios && xcodebuild build; cat ~/notes.txt", "only on this Mac"), ("npm run local:ios", "local database"), ("docker exec db psql; axe tap --label x", "asks docker"), (self.SIM + "; kill 4711", "changes something here"),
+                          ('AGENT_SIM_HERE="he looks at it" ' + self.SIM, "he looks at it")):
+            new, said = self.step(text)
+            self.assertIsNone(new, text)
+            self.assertIn(why, said)
+
+    def test_a_key_never_leaves_this_mac(self):
+        box = Path(tempfile.mkdtemp(dir="/tmp")).resolve()
+        self.addCleanup(__import__("shutil").rmtree, box)
+        for path in (self.repo / ".env", self.repo / ".env.local", box / "push.p8", box / "a.env"):
+            path.write_text("secret\n")
+            self.assertIn("keys stay on this Mac", self.step(f". {path.name if path.parent == self.repo else path}; " + self.SIM)[1])
+            self.assertEqual(there.reads(f"cat {path}", str(self.repo)), set())
+        (box / "walk.mjs").write_text("if (process.env.DEBUG) run()\n")
+        self.assertIsNotNone(self.step(f"node {box}/walk.mjs; " + self.SIM)[0], "a program that only reads its settings goes")
+
+    def test_no_other_mac_has_room_it_stays_with_the_placers_reason_and_the_folder_stays_with_it(self):
+        full = {"placements": [{"name": "desk-mac", "local": True}], "refused": {"box": "needs macOS with Xcode", "phone-mac": "does not answer"}, "busy": {}}
+        self.assertEqual(self.step(self.SIM, full), (None, "phone-mac: does not answer"))
+        self.assertEqual(self.step(self.SIM), (None, "phone-mac: does not answer"), "its device runs here now")
+        there.remember(str(self.repo), "phone-mac")
+        self.assertIsNotNone(self.step(self.SIM, full)[0], "the built app is there")
+
+    def device(self, home, udid, on=False):
+        path = home / there.DEVICES / udid / "device.plist"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(there.plistlib.dumps({"name": "agent", "UDID": udid, "state": 3 if on else 1}))
+
+    def sim(self, text):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = there.main(["--sim", "--on", "phone-mac", "--dir", str(self.repo), "--", text])
+        return code, err.getvalue()
+
+    def test_files_go_along_and_come_back_and_paths_and_devices_fit_there(self):
+        box = Path(tempfile.mkdtemp(dir="/tmp")).resolve()
+        self.addCleanup(__import__("shutil").rmtree, box)
+        self.device(self.home, "AAAA-1")
+        (self.other / ".local/bin/xcrun").write_text("""#!/bin/bash\n[ "$2" = list ] && echo '{"devices": {"x": [{"name": "agent", "udid": "BBBB-2"}]}}' || echo "$*" >> "$HOME/calls"\n""")
+        (self.other / ".local/bin/xcrun").chmod(0o755)
+        (self.repo / ".gitignore").write_text(".env\nnode_modules\n.context\n")
+        (self.repo / ".context").mkdir()
+        (self.repo / ".context/more.sh").write_text(f"cat {self.repo}/a.txt > {box}/seen.txt\n")
+        (box / "walk.sh").write_text(f"bash .context/more.sh; pwd > .context/where.txt; xcrun simctl boot AAAA-1\n")
+        text = f"mkdir -p .context/DerivedData && echo big > .context/DerivedData/app && bash {box}/walk.sh && exit 4"
+        code, err = self.sim(text)
+        self.assertEqual(code, 4, err)
+        self.assertEqual((box / "seen.txt").read_text(), "one\n")
+        self.assertIn(str(self.other / ".herdr/worktrees/shop"), (self.repo / ".context/where.txt").read_text())
+        self.assertFalse((self.repo / ".context/DerivedData").exists(), "what was built stays there")
+        self.assertIn("new files came back", err)
+        claims = (self.other / "claims").read_text().splitlines()
+        self.assertEqual([c.split(" --wait")[0] for c in claims], ["claim-sim --udid BBBB-2 --owner chat-1-sim", "release-sim --udid BBBB-2 --owner chat-1-sim"], "a device that is off is given back")
+        # a command that only drives the device sends no folder again, and finds what was built
+        code, err = self.sim("xcrun simctl launch AAAA-1 app.x && test -f .context/DerivedData/app")
+        self.assertEqual((code, "KiB sent" in err), (0, False), err)
+        self.assertEqual((self.other / "calls").read_text(), "simctl boot BBBB-2\nsimctl launch BBBB-2 app.x\n")
+
+    def test_a_device_another_one_has_sends_the_first_step_back_with_the_reason(self):
+        (self.other / ".local/bin/xcrun").write_text("""#!/bin/bash\necho '{"devices": {"x": [{"name": "agent", "udid": "BBBB-2"}]}}'\n""")
+        (self.other / ".local/bin/xcrun").chmod(0o755)
+        (self.other / "taken").touch()
+        code, err = self.sim("type xcrun simctl; exit 5")
+        self.assertEqual(code, 5)
+        self.assertIn("runs on this Mac: phone-mac: taken by chat-2", err)
+        there.remember(str(self.repo), "phone-mac", claimed=True, folder=str(self.other / ".herdr/worktrees/shop/run-there-shop-sim"), devices={"agent": "BBBB-2"})
+        self.assertEqual(self.sim("type xcrun simctl; exit 5")[0], there.NOT_STARTED, "its built app is there, so it does not start again here")
+
+    def test_a_walk_in_the_notes_folder_goes_with_the_project_the_chat_used_last(self):
+        walk = self.home / there.WALKS / "walk-1"
+        walk.mkdir(parents=True)
+        (walk / "tap.sh").write_text("xcrun simctl launch booted app.x; echo seen > ~/%swalk-1/shot.png\n" % there.WALKS)
+        (walk / "report.md").write_text("his words")
+        text = f"cd ~/{there.WALKS}walk-1 && bash tap.sh; ls; cat ~/{there.WALKS}walk-1/tap.sh > /dev/null; sleep 9 & kill $!"
+        with mock.patch.object(there, "WALK", there.re.compile(r"(?:~|%s|%s)/%s[\w./-]*[\w-]" % (self.home, self.other, there.re.escape(there.WALKS)))):
+            self.assertIn("no project folder", self.step(text, cwd=walk)[1])
+            there.remember(str(self.repo), "phone-mac", chat="chat-1")
+            with mock.patch.object(there, "last_folder", lambda _: self.repo):
+                self.assertIn(f"--dir {self.repo} ", self.step(text, cwd=walk)[0])
+            self.assertEqual(there.last_folder("chat-1"), self.repo)
+            self.assertIsNone(there.last_folder("chat-2"))
+            code, err = self.sim(text)
+            self.assertIn("1 new files came back", err)
+            self.assertEqual((walk / "shot.png").read_text(), "seen\n")
+        self.assertFalse((self.other / there.WALKS / "walk-1/report.md").exists(), "a written report stays here")
+
+    def test_the_app_there_reaches_the_server_here_over_one_connection(self):
+        ssh = self.home / "bin/ssh"
+        ssh.parent.mkdir()
+        ssh.write_text(f"""#!/bin/bash
+echo "${{*//$'\\n'/ }}" >> "{self.home}/ssh-calls"
+case " $* " in *" -O forward "*) [ ! -e "{self.home}/port-taken" ];; *) HOME="{self.other}" exec bash -c "${{@: -1}}";; esac\n""")
+        ssh.chmod(0o755)
+        with there.socket.socket() as server, mock.patch.object(there.machine_allocator, "ssh_argv", side_effect=lambda _: [str(ssh), "phone-mac"]):
+            server.bind(("127.0.0.1", 0)), server.listen()
+            port = server.getsockname()[1]
+            (self.repo / ".gitignore").write_text("Local.xcconfig\n")
+            (self.repo / "ios").mkdir()
+            (self.repo / "ios/Local.xcconfig").write_text(f"URL = http:/$()/127.0.0.1:{port}/app\nOFF = http:/$()/127.0.0.1:1099\n")
+            self.assertEqual(self.sim("type xcodebuild; cat ios/Local.xcconfig > /dev/null")[0], 0)
+            self.assertEqual(self.sim("echo launch")[0], 0)  # a later step names no port, the app still needs it
+            (self.home / "port-taken").touch()
+            self.assertIn(f"port [{port}] is used by another program", self.sim("echo launch")[1])
+        calls = (self.home / "ssh-calls").read_text().splitlines()
+        self.assertEqual(sum(f"-O forward -R 127.0.0.1:{port}:127.0.0.1:{port} -o ControlMaster=auto" in c for c in calls), 3)
+        self.assertFalse([c for c in calls if "ControlPath=" not in c or ":1099:" in c])
+
+    def test_a_forgotten_device_is_switched_off_but_never_one_that_went_to_another_chat(self):
+        gate = self.other / ".agents/bin/local-capacity.py"
+        (self.other / ".agents/state").mkdir()
+        (self.other / ".local/bin/xcrun").write_text('#!/bin/bash\necho "$*" >> "$HOME/off"\n')
+        (self.other / ".local/bin/xcrun").chmod(0o755)
+        for owner, off in (("chat-2", False), ("chat-1-sim", True)):
+            gate.write_text("import sys\nif sys.argv[1] == 'status':\n    print('simulator claim: BBBB-2 owner=%s')\nelse:\n    sys.exit(1)\n" % owner)
+            for _ in range(2):  # a later step starts the time again, and only its own timer counts
+                there.shell("phone-mac", there.REST, "BBBB-2", "chat-1-sim", "1", capture_output=True)
+            time.sleep(2.5)
+            self.assertEqual((self.other / "off").exists() and (self.other / "off").read_text(), off and "simctl shutdown BBBB-2\n", owner)
+
+    def test_a_device_that_already_runs_here_keeps_its_step(self):
+        self.device(self.home, "AAAA-1", on=True)
+        self.assertEqual(self.step("xcrun simctl launch AAAA-1 app.x"), (None, "its device is already running here"))
+        self.assertIsNotNone(self.step("xcrun simctl boot CCCC-3")[0])
+
+    def test_the_folder_there_leaves_when_it_is_gone_here_or_rests_a_day(self):
+        self.sim("true")
+        left = self.other / ".herdr/worktrees/shop/run-there-shop-sim"
+        self.assertTrue(left.is_dir())
+        there.sweep()
+        self.assertTrue(left.is_dir(), "used today")
+        note = there.sim_note(str(self.repo))
+        note.write_text(there.json.dumps({**there.json.loads(note.read_text()), "at": 1}))
+        there.sweep()
+        self.assertFalse(left.exists() or note.exists())
+
+    def test_a_mac_that_does_not_answer_gives_the_step_back(self):
+        with mock.patch.object(there, "shell", side_effect=lambda machine, script, *a, **k: subprocess.run(["bash", "-c", "exit 255"], capture_output=True, text=True) if machine else subprocess.run(["bash", "-c", script, "x", *a], **k)):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(there.main(["--sim", "--on", "phone-mac", "--dir", str(self.repo), "--", "exit 3"]), 3)
+        self.assertIn("runs on this Mac: phone-mac has no clone", err.getvalue())
 
 
 if __name__ == "__main__":
