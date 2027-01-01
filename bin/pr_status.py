@@ -20,6 +20,7 @@ from ci_checks import latest_checks
 
 FIELDS = """number title url state isDraft createdAt updatedAt mergedAt headRefOid headRefName baseRefName mergeCommit { oid }
 author { login } body mergeable mergeStateStatus reviewDecision
+files(first:100){nodes{path} pageInfo{hasNextPage}}
 mergeQueueEntry { id position estimatedTimeToMerge } autoMergeRequest { enabledAt }
 commits(last: 1) { nodes { commit { oid messageHeadline statusCheckRollup { state } } } }
 comments(last: 30) { nodes { author { login } body createdAt } }"""
@@ -51,6 +52,7 @@ def without_body(pr):
     """The row with what the list needs of its text in place of the text."""
     if 'body' in pr:
         body = pr.pop('body')
+        pr['_review_body'] = body  # consumed before persistence by ship_evidence.annotate
         pr.update(overview.of_body(body), effect=effect_of(body), shots=overview.shots_of(body))
     return pr
 
@@ -90,7 +92,8 @@ CHECK_RUN_FIELDS = "id name status conclusion startedAt completedAt detailsUrl c
 STATUS_FIELDS = "id context state createdAt"
 HEAD_CHECK_FIELDS = """commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100){totalCount nodes{
 ... on CheckRun{%s} ... on StatusContext{%s}}}}}}}""" % (CHECK_RUN_FIELDS, STATUS_FIELDS)
-QUEUE_FIELDS = ("number title body url state isDraft createdAt headRefName headRefOid mergeStateStatus author{login} "
+QUEUE_FIELDS = ("number title body url state isDraft createdAt updatedAt headRefName headRefOid mergeStateStatus author{login} "
+                "files(first:100){nodes{path} pageInfo{hasNextPage}} "
                 "mergeQueueEntry{id} autoMergeRequest{enabledAt} " + HEAD_CHECK_FIELDS)
 
 
@@ -333,6 +336,8 @@ def collect(cli, root, repo, session_prs, now, *, authored_only=False, individua
             pass
     if individual is not None:
         pr = pull_request(route,repo,individual)
+        import ship_evidence
+        ship_evidence.annotate(root, repo, [pr], route)
         observe_base_failures(route,[pr],3,repo=repo)
         authored = [individual] if pr['state']=='OPEN' and pr['author']['login'].casefold()==login.casefold() else []
         return dict(repo=repo,viewer=login,at=now.isoformat(),prs=[pr],authored_open=authored,
@@ -354,6 +359,13 @@ def collect(cli, root, repo, session_prs, now, *, authored_only=False, individua
         aside = {}
         options = dict(aside=aside, document=document, timeout=max(.01, deadline-time.monotonic()), expected_repo=repo)
     authored = authored_open(search(route, f"repo:{repo} is:pr is:open author:{login}", **options), repo, login)
+    import ship_evidence
+    if inventory_only:
+        for pr in authored:
+            pr.pop('_review_body', None)
+            pr['reviewCurrent'] = ['hosted review proof awaits the full facts read']
+    elif authored_only:
+        ship_evidence.annotate(root, repo, authored, route)
     if authored_only:
         if not inventory_only:
             observe_base_failures(route,authored,3,repo=repo)
@@ -379,6 +391,7 @@ def collect(cli, root, repo, session_prs, now, *, authored_only=False, individua
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
             pass  # Existing receipts expire and the observation timer owns the missing-inventory obligation.
     observe_base_failures(route, [p for p in rows.values() if p.get('state')=='OPEN'], 3, repo=repo)
+    ship_evidence.annotate(root, repo, list(rows.values()), route)
     return {"repo": repo, "viewer": login, "at": now.isoformat(),
             "authored_open": sorted(pr["number"] for pr in authored),
             "review_requested": sorted(pr["number"] for pr in reviewing),
@@ -399,6 +412,7 @@ def status(pr, evidence, now):
     owner = evidence.get("owner") or (pr.get("author") or {}).get("login") or "unassigned"
     # Evidence about another head cannot certify readiness or a running merge.
     proof = evidence if evidence.get("head") == pr.get("headRefOid") else {}
+    publication = pr.get('reviewCurrent')
     ci = ci_state(pr)
     conflict = {"CONFLICTING": "yes", "MERGEABLE": "no"}.get(pr.get("mergeable"), "unknown")
     routine_reason = bool(re.fullmatch(r'(?:needs? main brought in|behind (?:main|base)|conflicts? with (?:main|base)|merge conflicts|dirty|behind|main merge needed|joins on your word)',
@@ -430,7 +444,8 @@ def status(pr, evidence, now):
         else:
             label = "awaiting merge prep"
     elif proof.get("ready") and proof.get("gate") == "PASS" and ci == "pass":
-        label = f"ready for your word: `merge #{pr['number']}`"
+        label = (f"ready for your word: `merge #{pr['number']}`" if publication == [] else
+                 'being built: refresh hosted review proof' if publication else 'being built: hosted review version unverified')
     else:
         reason = "CI pending" if ci == "pending" else "verify landing gate / reviews"
         label = "being built: " + (proof.get("remaining") or reason)
@@ -2582,6 +2597,8 @@ def glance_ready(pr, facts, history, wait):
     ci, action = ci_state(pr), facts['actions'].get(n)
     if pr.get('mergeQueueEntry') or pr.get('autoMergeRequest'):
         return 'Yes, in the merge queue'
+    if pr.get('reviewCurrent') != []:
+        return 'No: ' + ('refresh hosted review proof' if pr.get('reviewCurrent') else 'hosted review version unverified')
     reason = ('draft' if pr['isDraft'] else 'checks fail' if ci == 'fail' else 'checks still run' if ci == 'pending' else
               'changes requested' if pr.get('reviewDecision') == 'CHANGES_REQUESTED' else
               'review required' if pr.get('reviewDecision') == 'REVIEW_REQUIRED' else
@@ -2855,6 +2872,7 @@ def render_orchestrator(snapshot, facts, details=True):
         if pr['state'] != 'OPEN':
             raise ValueError('Authored open inventory changed during collection')
         reported = (not unfinished and n not in facts.get('refreshing', set()) and
+                    pr.get('reviewCurrent') == [] and
                     (live_merge_clean(pr) or waits_only_on_main(pr)) and not pr.get('autoMergeRequest') and
                     not pr.get('mergeQueueEntry') and ready_at_head(facts.get('ready', {}), n, pr['headRefOid']))
         ordered_at = 0 if words else merge_word_at(history, n)
@@ -2866,7 +2884,7 @@ def render_orchestrator(snapshot, facts, details=True):
         note = gap = ''
         since = (listed or action or {}).get('since') or (action or {}).get('at') or 0
         if any(MERGE_WORD.match(w) for w in offered):
-            gap = merge_gap(history, since)
+            gap = ('hosted review version needs verification or refresh' if pr.get('reviewCurrent') != [] else merge_gap(history, since))
             if gap and not all(ONLY_MERGE.fullmatch(w) for w in offered):
                 if MERGE_WORD.match(offered[0]) or not any(re.match(r'close\b', w, re.I) for w in offered):  # the pick stands first
                     note = ', takes effect once it can merge'
@@ -2898,6 +2916,7 @@ def render_orchestrator(snapshot, facts, details=True):
         elif owner:
             group, detail = 'In progress', 'Worker owns this PR'
         elif (action and action['head'] == pr['headRefOid'] and ci == 'pass' and not pr['isDraft']
+              and (action['kind'] != 'merge' or pr.get('reviewCurrent') == [])
               and (action['kind'] not in ('merge', 'close') or
                    (pr.get('mergeable') == 'MERGEABLE' and pr.get('mergeStateStatus') in ('CLEAN', 'HAS_HOOKS')
                     and pr.get('reviewDecision') not in ('REVIEW_REQUIRED', 'CHANGES_REQUESTED')))):

@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Public-safe replays of local changes being offered while GitHub still shows the old result."""
+import datetime as dt
+import json
+import unittest
+from unittest.mock import Mock, patch
+
+import ship_evidence as se
+import overview
+import pr_status
+import work_queue
+import outbound_message
+import io
+import contextlib
+import sys
+import obligations
+
+A, B = 'a' * 40, 'b' * 40
+IMAGE = 'https://github.com/user-attachments/assets/example-picture'
+VIDEO = 'https://github.com/user-attachments/assets/example-video'
+POINT = 'The new button and double-charge note are visible together.'
+ASK = dict(id='f' * 64, at=200)
+
+
+def published(head=B, captured=220, reviewed=240, asks=(ASK,)):
+    body = (f'## Test matrix (head {head})\nLight tier\n'
+            f'## Screenshots (head {head})\n{POINT}\n![After]({IMAGE})\n'
+            f'## Verification runs (head {head})\n{VIDEO}\n')
+    media = [dict(kind=kind, url=url, head=head, at=captured, checked_at=reviewed,
+                  paths=['src/Button.tsx', 'fixtures/state.json'])
+             for kind, url in [('pictures', IMAGE), ('video', VIDEO)]]
+    proof = dict(asks={a['id']: POINT for a in asks}, media=media)
+    return dict(number=42, state='OPEN', headRefOid=head, body=se.prepare_body(body, head, asks, proof, reviewed),
+                updatedAt='2027-01-01T00:00:00Z', files=dict(nodes=[dict(path='src/Button.tsx')], pageInfo=dict(hasNextPage=False)))
+
+
+class Publication(unittest.TestCase):
+    def test_material_question_remains_a_relevant_ask_in_batch_and_single_reads(self):
+        words = ('https://github.com/example/repo/pull/42 We should probably warn the customer '
+                 'about duplicates, right? Also, should this not be a button?')
+        self.assertTrue(obligations.question_only(words), 'control must reproduce the unchanged old reader')
+        with patch('decision_ledger.policy_roots', return_value=['/fixture']), \
+             patch.object(obligations, '_ledger_text', return_value='native ledger'), \
+             patch.object(obligations, 'store_state', return_value=({}, {})), \
+             patch.object(obligations, 'ledger_asks', return_value=[(200, 'fixture-session', words)]):
+            batch = se.relevant_asks('/fixture', 'example/repo')
+            one = se.relevant_asks('/fixture', 'example/repo', 42)
+        self.assertEqual(batch['42'], one)
+        self.assertEqual(len(one), 1)
+        self.assertFalse(se.material_request('Is the test suite green?'))
+
+    def test_a_new_material_ask_invalidates_a_previously_green_cached_read(self):
+        pull = dict(number=42, reviewCurrent=[], reviewRefresh=False)
+        with patch.object(se, 'relevant_asks', return_value={'42': [ASK]}):
+            se.invalidate_after_read('/fixture', 'example/repo', [pull], 150)
+        self.assertTrue(pull['reviewCurrent'])
+        self.assertTrue(pull['reviewRefresh'])
+        other = dict(number=43, reviewCurrent=[])
+        with patch.object(se, 'relevant_asks', return_value={'42': [ASK]}):
+            se.invalidate_after_read('/fixture', 'example/repo', [other], 150)
+        self.assertEqual(other['reviewCurrent'], [])
+
+    def test_local_B_with_pictures_and_notes_cannot_offer_hosted_A(self):
+        hosted = published(A, asks=(), reviewed=150, captured=100)
+        self.assertIn('not the pushed', se.current_review(hosted, B, [ASK], ['src/Button.tsx'], now=300)[0])
+        self.assertTrue(se.current_review(hosted, A, [ASK], ['src/Button.tsx'], now=300))
+        # The real handback omitted a SHA and ran in another checkout. Even a perfectly
+        # valid A receipt must not become evidence for the unspoken local B.
+        with patch('monitoring_only.origin_slug', return_value='example/repo'):
+            observe = Mock(return_value=[])
+            why = se.claim_problem('/different-checkout', '#42 is ready. Reply `merge 42`.', observe)
+            self.assertIn('proposed version was not identified', why)
+            observe.assert_not_called()
+
+    def test_current_pushed_body_media_and_ask_pass(self):
+        self.assertEqual(se.current_review(published(), B, [ASK], ['src/Button.tsx'], now=300), [])
+
+    def test_local_media_or_changed_body_or_new_ask_cannot_pass(self):
+        original = published()
+        for pull, asks in [(dict(original, body=original['body'].replace(IMAGE, '/tmp/new.png')), [ASK]),
+                           (dict(original, body=original['body'] + '\nSuperseded note'), [ASK]),
+                           (original, [dict(id='e' * 64, at=260)])]:
+            self.assertTrue(se.current_review(pull, B, asks, ['src/Button.tsx'], now=300))
+
+    def test_unchanged_media_keeps_actual_capture_and_needs_scope_proof(self):
+        pull = published(B, captured=100)
+        record = json.loads(se.CURRENT.search(pull['body'])[1])
+        for point in record['media']:
+            point.update(head=A, reuse='Source and fixture content stayed identical.')
+        pull['body'] = se.CURRENT.sub('', pull['body']).rstrip() + '\n\n<!-- review-current: ' + json.dumps(record) + ' -->\n'
+        equal = Mock(return_value=True)
+        self.assertEqual(se.current_review(pull, B, [ASK], ['src/Button.tsx'], equal, now=300), [])
+        self.assertEqual(equal.call_args.args, (A, B, ['src/Button.tsx', 'fixtures/state.json']))
+        self.assertTrue(se.current_review(pull, B, [ASK], ['src/Button.tsx'], now=300))
+
+    def test_nonvisual_and_existing_unmodified_visual_PR_need_no_new_marker(self):
+        pull = dict(headRefOid=B, body=f'## Test matrix (head {B})\nBackend log formatting.', updated_at=250)
+        self.assertEqual(se.current_review(pull, B, [ASK], [], now=300), [])
+        old = published(B, asks=())
+        old['body'] = se.CURRENT.sub('', old['body'])
+        self.assertEqual(se.current_review(old, B, [], ['src/Button.tsx'], now=300), [])
+
+    def test_conditions_other_threads_negation_and_inline_merge_reply(self):
+        for text in ['#42 is not ready.', 'I cannot call #42 ready.', 'If #42 is ready, merge it.', '> #42 is ready.',
+                     'Example: #42 is ready.', 'Nothing else is ready, but #42 needs investigation.',
+                     'https://github.com/other/repo/pull/42 is ready.']:
+            self.assertEqual(se.readiness_claims(text, 'example/repo'), {}, text)
+        self.assertIn('42', se.readiness_claims('When tests finish we can decide. #42 is ready now.', 'example/repo'))
+        self.assertIn('42', se.readiness_claims('Reply `merge 42`.', 'example/repo'))
+        self.assertEqual(se.readiness_claims(f'Ready: merge #42 at {B}. Reply `merge 42`.', 'example/repo')['42'], B)
+
+    def test_ordinary_chat_pre_send_check_action_reads_publication(self):
+        with patch.object(sys, 'stdin', io.StringIO('Nothing needed from you.\n#42 is ready.')), \
+             patch.object(se, 'claim_problem', return_value='hosted version A is older than proposed B') as checked, \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(outbound_message.main(['check-action', '-']), 1)
+        checked.assert_called_once()
+        self.assertIn('hosted version A', output.getvalue())
+
+    def test_unknown_is_not_a_worker_refresh_or_a_merge(self):
+        p = dict(number=42, state='OPEN', reviewCurrent=['scope unread'], reviewRefresh=False, isDraft=False)
+        self.assertIsNone(work_queue.pr_assignment(p, {}))
+        for more in [dict(reviewRefresh=True, finishLineSafety=dict(state='hold')), dict(reviewRefresh=True)]:
+            self.assertIsNone(work_queue.pr_assignment(dict(p, **more), {'42': 'hold'}))
+        request = work_queue.pr_assignment(dict(p, reviewRefresh=True), {})
+        self.assertIn('/sk:ship-update-pr', request[1])
+        self.assertIn('push the proposed head', request[1])
+        self.assertIn('no merge or close is authorized', request[1])
+
+    def test_real_inventory_to_queue_to_stored_overview_uses_one_binding_read(self):
+        route = Mock(login='owner')
+        pull = published(A, asks=(), reviewed=150, captured=100)
+        pull.update(title='Button change', url='https://github.com/example/repo/pull/42', isDraft=False,
+                    author=dict(login='owner'), headRefName='feature/button', mergeStateStatus='CLEAN',
+                    commits=dict(nodes=[dict(commit=dict(oid=A, statusCheckRollup=None))]))
+        route.graphql.return_value = [dict(data=dict(viewer=dict(login='owner'), search=dict(issueCount=1, nodes=[pull])))]
+        with patch.object(se, 'relevant_asks', return_value={'42': [ASK]}) as bindings, \
+             patch.object(overview, 'screen_rule', return_value=lambda p: p.endswith('.tsx')):
+            prs = pr_status.authored_check_rollups(route, 'example/repo')
+            se.annotate('/fixture', 'example/repo', prs, route)
+            se.annotate('/fixture', 'example/repo', prs, route)  # send_prs sees the queue cache
+        bindings.assert_called_once_with('/fixture', 'example/repo')
+        self.assertNotIn('_review_body', prs[0])
+        self.assertTrue(prs[0]['reviewRefresh'])
+        self.assertIn('Refresh review proof', work_queue.pr_assignment(prs[0], {})[0])
+        with patch('boundaries.without_other', side_effect=lambda value, profile: value), \
+             patch('record_sync.private', return_value=False):
+            rows = overview.rows_of(prs, '2027-01-01T00:00:00Z', 'personal')
+        self.assertEqual(rows[0]['data']['reviewCurrent'], prs[0]['reviewCurrent'])
+        now = dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc)
+        pick = dict(pr=42, at='2026-12-31T00:00:00Z', by='lead', data=dict(pick='merge', member='Button', why='Clearer action', head=A))
+        result = overview.item(dict(picks=[pick]), rows[0], now)
+        self.assertEqual(result['group'], 'wait')
+        self.assertEqual(result['ours'], '')
+
+
+if __name__ == '__main__':
+    unittest.main()

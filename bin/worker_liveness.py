@@ -548,6 +548,10 @@ def dispatch(address, text, typed=False, **kwargs):
     """Pending receipts deduplicate retries. Recovery stays a normal native-reviewed command. `typed`: an agent wrote this text
     into a command, so it is read for an order past its owner (bin/decision_owner.py)."""
     import atomic_file
+    import ship_evidence
+    problem = ship_evidence.claim_problem(os.getcwd(), text)
+    if problem:
+        return {'delivered': False, 'refused': True, 'address': address, 'next': problem}
     path = pending_path(address, text)
     try:
         pending = json.loads(path.read_text())
@@ -939,6 +943,10 @@ def send_hook(payload):
     if payload.get('hook_event_name') == 'PreToolUse' and 'hc send' in command:
         import agent_sends
         sent, others = agent_sends.sends_in(command, payload.get('cwd') or '')
+        import ship_evidence
+        problem = next((p for _, text in sent if (p := ship_evidence.claim_problem(payload.get('cwd') or '.', text))), '')
+        if problem:
+            return problem
         unnamed = next((flag for to, text in sent for flag in untagged_sender(text, to=to)), '')
         if unnamed:
             # Codex runs the command as it was typed: its adapter (bin/agent_runtime.py) passes no rewrite on.

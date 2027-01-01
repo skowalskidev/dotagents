@@ -55,6 +55,7 @@ TEST: the `## Test matrix` heading names the pushed head and no section describe
 ## 5 · Feedback, gate, push, record
 
 DO run `/sk:ship-resolve-pr-comments` on every current comment, then push.
+DO prepare the publication receipt under `references/screenshot-review.md` § Refresh after the follow-up batch before posting the final body. Re-read the hosted result before any ready handback.
 DO run `~/.agents/bin/pr-landing-gate.py --repo <owner/name> --pr <n>` on the re-fetched body and the
 `body_html` render check from `/sk:ship-screenshot-changes` § Post them to the PR (every image `naturalWidth > 0`,
 every video plays inline).

@@ -1702,6 +1702,18 @@ def open_prs(root, timeout=20, fresh=False):
     # such failures by 07:18, each hiding every PR from the queue check for minutes).
     more_time = not held.get('ok') and timeout >= 2 * held.get('budget', timeout)
     if not fresh and held and not more_time and 0 <= time.time() - held.get('at', 0) < PR_CACHE_TTL_S:
+        if held.get('ok'):
+            import ship_evidence
+            try:
+                generation = ship_evidence.ask_generation(root, repo)
+                if generation != held.get('review_ask_generation'):
+                    ship_evidence.invalidate_after_read(root, repo, held.get('prs', []), held.get('read_at') or held['at'])
+                    held['review_ask_generation'] = generation
+                    atomic_file.write_text(cache, json.dumps(held))
+            except Exception:
+                for pr in held.get('prs', []):
+                    pr['reviewCurrent'] = ['newer relevant asks could not be read']
+                    pr['reviewRefresh'] = False
         return held.get('prs', []) if held.get('ok') else []
     why, failed, budget = '', 0 if held.get('ok', True) else held.get('failures', 1), {}
     try:
@@ -1711,6 +1723,8 @@ def open_prs(root, timeout=20, fresh=False):
         if held.get('viewer') != route.login:
             held = {}
         prs = route.authored_prs(repo)
+        import ship_evidence
+        ship_evidence.annotate(root, repo, prs, route)
         if not all(pr_status.matches_repo(p,repo) for p in prs):
             raise ValueError("PR list contains rows outside the verified origin")
         old = {p.get('number'):p for p in held.get('prs',[])}
@@ -2223,7 +2237,17 @@ def finish_line_holds(root,prs,items,waits=None):
 def pr_assignment(pr, holds):
     number = str(pr['number'])
     action = holds.get(number)
-    if action == 'hold' or pr.get('wantsWord') or pr.get('state', 'OPEN') != 'OPEN':
+    if action == 'hold' or (pr.get('finishLineSafety') or {}).get('state') == 'hold' or pr.get('state', 'OPEN') != 'OPEN':
+        return None
+    if pr.get('reviewRefresh') and pr.get('reviewCurrent'):
+        import ship_evidence
+        why = ship_evidence.refresh_reason(pr['reviewCurrent'])
+        return (f'Refresh review proof for #{number}',
+                f'Repair PR {pr.get("url") or "#" + number} in its isolated checkout. {why}. '
+                'Finish the requested changes, push the proposed head, replace stale hosted media and rewrite the body. '
+                'Reuse unchanged points only with source and fixture equivalence. Read the hosted result, then report '
+                'the exact head. Keep existing holds and approvals; no merge or close is authorized.', why)
+    if pr.get('wantsWord'):
         return None
     safety=pr.get('finishLineSafety') or {}
     why = (JUDGE_HEAD + '; ' + safety['reason'] if safety.get('state')=='review' else

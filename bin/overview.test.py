@@ -34,7 +34,7 @@ def at(minutes):
 def pr(number, head="h1", state="green", red=(), **data):
     return {"number": number, "head": head, "seen_at": at(-3), "data": {
         **dict(url=f"https://github.com/o/r/pull/{number}", title=f"[AB-{number}] Title {number}", draft=True, conflict=False, landing=None, effect=None,
-               before_after=[{"what": "w", "before": "b", "after": "a", "why": "The reason"}], pictures=[], checks={"state": "red" if red else state, "red": list(red)}), **data}}
+               before_after=[{"what": "w", "before": "b", "after": "a", "why": "The reason"}], pictures=[], reviewCurrent=[], checks={"state": "red" if red else state, "red": list(red)}), **data}}
 
 
 def pick(number, kind="merge", head="h1", minutes=-60, **data):

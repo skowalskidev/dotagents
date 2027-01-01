@@ -403,6 +403,11 @@ def main(argv: list[str]) -> int:
     text = sys.stdin.read() if argv[1] == "-" else Path(argv[1]).read_text()
     found = (markdown_table_problems(text) if argv[0] == 'check-markdown' else
              action_needed_problems(text) + markdown_table_problems(text) + bare_option_problems(text) if argv[0] == 'check-action' else problems(text))
+    if argv[0] == 'check-action':
+        import ship_evidence
+        publication = ship_evidence.claim_problem(str(Path.cwd()), text)
+        if publication:
+            found.append(publication)
     if not found:
         print("ok")
         return 0

@@ -2046,6 +2046,11 @@ def main():
     missing += his_word_failures(args.repo, args.pr, head, branch, any(WISH_MARK in c[1:] for c in listed), len(listed))
     ordered = bool(missing) and merge_ordered(args.repo, args.pr, head=head)
     missing, waived = evidence_waiver(missing, body, ordered)
+    if not args.body:
+        import ship_evidence
+        publication = ship_evidence.observe_current(os.getcwd(), args.repo, args.pr, head)
+        if publication and not merge_ordered(args.repo, args.pr, head=head, classes=False):
+            missing.append(ship_evidence.refresh_reason(publication))
     if args.body:  # the Acceptance row below starts the watch of a plan, so it waits for the posted text
         for row in missing + waived:
             print(f"pr-landing-gate: TEXT NEEDS {row}")

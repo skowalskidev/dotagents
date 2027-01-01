@@ -2900,6 +2900,8 @@ def check_reply_watch_owns_sent_asks() -> None:
 
 
 def check_worker_reports_verify_human_readiness() -> None:
+    publication = run(["/usr/bin/python3", str(ROOT / "bin/ship_evidence.test.py")])
+    check(publication.returncode == 0, "hosted readiness replay failed:\n" + publication.stdout + publication.stderr)
     result = run(["/usr/bin/python3", str(ROOT / "bin/worker_liveness.test.py")])
     check(result.returncode == 0, "worker readiness incident replay failed:\n" + result.stdout + result.stderr)
 

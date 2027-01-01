@@ -41,7 +41,7 @@ def pr(n, **kw):
     return dict(number=n, title=f"Change {n}", url=f"https://github.com/org/repo/pull/{n}",
                 state="OPEN", isDraft=False, updatedAt="2026-12-14T10:00:00Z", mergedAt=None,
                 author={"login": "owner"}, headRefOid="abc", mergeable="MERGEABLE",
-                mergeStateStatus="CLEAN", reviewDecision="APPROVED", autoMergeRequest=None,
+                mergeStateStatus="CLEAN", reviewDecision="APPROVED", autoMergeRequest=None, reviewCurrent=[],
                 commits={"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}, **kw)
 
 

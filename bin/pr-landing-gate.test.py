@@ -1076,7 +1076,12 @@ def fixture_product_plan(repo, stub, git):
     (stub/'sitecustomize.py').write_text(
         'import sys,json,subprocess\nsys.path.insert(0,'+repr(str(ROOT/'bin'))+')\nimport guarded_rollback\n'
         'def fixture(cwd,capability,**options):\n assert capability=="github.read"\n'
-        ' return lambda args: json.loads(subprocess.check_output(["gh",*args],cwd=cwd))\n'
+        ' def read(args):\n'
+        '  if "/pulls/7/files?" in args[1]:\n'
+        '   from pathlib import Path\n'
+        '   return [{"filename":p} for p in Path('+repr(str(stub/'files.txt'))+').read_text().splitlines()]\n'
+        '  return json.loads(subprocess.check_output(["gh",*args],cwd=cwd))\n'
+        ' return read\n'
         'guarded_rollback.github=fixture\n'
         'import obligations\n_original_epoch=obligations.product_rollout_epoch\n'
         'def fixture_epoch(*args,**kwargs):\n'
@@ -1147,6 +1152,15 @@ def serve(stub, body, html=HTML, unresolved=0, prs=(7,), files=("src/auth/Gate.t
     if body is not None:
         actual = head or subprocess.check_output(['git','-C',str(stub.parent/'repo'),'rev-parse','HEAD'],text=True).strip()
         body=product_fixture_body(stub,body,actual)
+        # Exercise the real publication reader against the same offline provider.
+        # These synthetic hosted points are isolated from all production identities.
+        import ship_evidence
+        picture='https://github.com/user-attachments/assets/fixture-picture'
+        video='https://github.com/user-attachments/assets/fixture-video'
+        body+='\nPublication fixture sources: '+picture+' '+video+'\n'
+        body=ship_evidence.prepare_body(body,actual,[],dict(nonvisual='No visible fixture change',media=[
+            dict(kind=kind,url=url,head=actual,at=100,checked_at=200,paths=list(files or ()))
+            for kind,url in [('pictures',picture),('video',video)]]),now=200)
         (stub / "pull.json").write_text(json.dumps({"number":7,"state":"open","created_at":"2000-01-01T00:00:00Z", "body": body, "body_html": html + "<table></table>" * markdown_table_count(body),"head":{"sha":actual}}))
     if files is not None:
         (stub / "files.txt").write_text("".join(f + "\n" for f in files))
@@ -1208,6 +1222,12 @@ with tempfile.TemporaryDirectory() as tmp:
         pull = json.loads((stub / "pull.json").read_text())
         pull.update(created_at="2099-01-01T00:00:00Z", head={**pull["head"], **({"ref": ref} if ref else {})},
                     body=re.sub(r"(?m)^Acceptance plan:.*\n", "", pull["body"]))
+        # This fixture deliberately edits the hosted text; retain the same sample
+        # media and times while binding its publication receipt to that edited body.
+        import ship_evidence
+        publication = json.loads(ship_evidence.CURRENT.search(pull["body"])[1])
+        pull["body"] = ship_evidence.prepare_body(pull["body"], publication["head"], [], publication,
+                                                 now=publication["at"])
         (stub / "pull.json").write_text(json.dumps(pull))
         store.write_text(rows) if rows is not None else store.unlink()
         r = cli()
@@ -2293,10 +2313,12 @@ def test_main_cannot_pass_an_unjudged_or_flagged_head():
     import obligations
     import io
     from contextlib import redirect_stdout
-    for state,want in [('clear',0),('hold',1),('review',1)]:
+    for state,publication,want in [('clear',[],0),('hold',[],1),('review',[],1),
+                                  ('clear',['hosted images show the previous head'],1)]:
         with patch.object(sys,'argv',['pr-landing-gate.py','--repo','fixture/project','--pr','42']), \
              patch.object(gate,'fetch',return_value=(PASSING,HTML,0,(),False,'a'*40,(),'2026-12-01T00:00:00Z',{})), \
              patch.object(gate,'gh_lines',return_value=[]),patch.object(gate,'check_body',return_value=[]), \
+             patch('ship_evidence.observe_current',return_value=publication), \
              patch.object(gate,'merge_ordered',return_value=False),patch.object(gate,'carry_for',return_value=None), \
              patch.object(obligations,'product_gate_not_applicable',return_value='fixture'), \
              patch.object(finish_line_ledger,'merge_status',return_value=dict(state=state,reason='open point')), \

@@ -190,6 +190,7 @@ def rows_of(prs, seen_at, profile, screens=None):
             seen = {**seen, "files": clean(seen["files"]), "newest": seen["newest"] and {**seen["newest"], "file": clean(seen["newest"]["file"])}}
         out.append({"number": p["number"], "state": p.get("state") or "OPEN", "head": p["headRefOid"], "seen_at": seen_at, "data": {
             "url": p["url"], "draft": bool(p.get("isDraft")), "conflict": p.get("mergeStateStatus") == "DIRTY", "landing": p.get("landing"), "effect": p.get("effect"), "screens": seen,
+            "reviewCurrent": p.get('reviewCurrent'),
             "checks": {"state": "red" if red else "running" if running else "green" if checks else "none", "red": red},
             **clean({"title": p.get("title") or "", "before_after": p.get("before_after") or [], "pictures": p.get("pictures") or []})}})
     return out
@@ -209,6 +210,8 @@ def send_prs(root, held):
         raise ValueError("GitHub gave no complete list")
     profile, project = db.profile_here(root), held["repo"].lower()
     route = guarded_rollback.github(root, "github.read")
+    import ship_evidence
+    ship_evidence.annotate(root, held['repo'], held['prs'], route)
     screens = screens_of(route, held["repo"], held["prs"], root)
     stamp = lambda at: dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()  # noqa: E731
     said = put(profile, project, rows_of(held["prs"], stamp(held["read_at"]), profile, screens), whole=True)
@@ -546,6 +549,13 @@ def item(answer, pr, now):
     elif pick and out["group"] == "wait" and not out["ordered"] and (at := ordered(words, number, pasted=True)) and at < when(pick["at"]):  # its lead has read the paste
         out.update(ordered=True, holds=f"us, you pasted merge at {clock(at, now)}. Left: {out['holds']}")
     out["late"] = bool(out["until"] and out["until"] < now)
+    import ship_evidence
+    newer_material_ask = any(when(s['at']) > when(pr['seen_at']) and ship_evidence.material_request(s.get('words') or '') for s, _ in words)
+    if newer_material_ask and not out['ordered'] and (out['group'] == 'merge' or out['ours'].startswith('merge ')):
+        out.update(group='wait', ours='', ask='', options=[], holds='our refresh after your newer requested change')
+    if not out['ordered'] and (out['group'] == 'merge' or out['ours'].startswith('merge ')) and data.get('reviewCurrent') != []:
+        out.update(group='wait', ours='', ask='', options=[],
+                   holds='our refresh of the hosted review proof' if data.get('reviewCurrent') else 'our read of the hosted review version')
     return out
 
 
@@ -1083,6 +1093,8 @@ def take_in(root, number):
     if not pulls:
         raise ValueError(f"#{number} is not open")
     profile = db.profile_here(root)
+    import ship_evidence
+    ship_evidence.annotate(root, repo, pulls, route)
     put(profile, repo.lower(), rows_of(pulls, dt.datetime.now(dt.timezone.utc).isoformat(), profile, screens_of(route, repo, pulls, root)))
     return pulls[0]["headRefOid"]
 
@@ -1134,6 +1146,12 @@ def main(argv=None):
             print(json.dumps({"ok": True, **send_prs(root, work_queue.read_pr_cache(root, monitoring_only.origin_slug(root)))}))
             return 0
         if args.verb == "pick":
+            if args.pick == 'merge' or args.ours.startswith('merge '):
+                import ship_evidence
+                import monitoring_only
+                rows = ship_evidence.observe_current(str(root), monitoring_only.origin_slug(root), args.number, args.head)
+                if rows:
+                    raise ValueError(ship_evidence.refresh_reason(rows))
             code, said = add(root, "pick", [args.number], pick_data(args.pick, args.member, args.why, args.head or newest_head(root, args.number), args.holds,
                                                                   until(args.until) if args.until else "", args.ask, args.option, args.ours, args.rank, args.look,
                                                                   pictures_of(root, args.number) if any(path.startswith("https://") for path in args.look) else ()))

@@ -19,6 +19,8 @@ Agents resolve connector routes before briefs, relays and vendor dashboard work.
 Dependent work starts from approved or queued branch heads, with both PRs prepared before landing.
 Dispatch and hand-back advisories flag merge-completion waits.
 
+PR handbacks check the proposed pushed version against the hosted description and media. Existing queue workers refresh stale publication; unknown reads withhold readiness without starting workers. Stop stays silent.
+
 Consolidation closes superseded PRs as soon as the pushed replacement opens, keeps their branches,
 and transfers existing merge orders and holds. Closed PRs leave the standing-order report.
 

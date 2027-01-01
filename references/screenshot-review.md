@@ -10,6 +10,22 @@ in the § PR evidence template bands.
 
 ## Refresh after the follow-up batch
 
+Simon's words, 2027-01-02: "fix the pr to update screenshots after my asks automatically before calling things ready becayse i look at prs when you call them ready only to find them being not up to date so i cannot make a decision".
+
+DO check the proposed full SHA with `bin/ship_evidence.py check --repo <owner/name> --pr <n> --head <sha>` before a ready handback. Run `bin/outbound_message.py check-action <reply-file>` before sending an ordinary chat merge ask, too.
+DON'T substitute the hosted head for an unidentified proposed head, or use a local picture as hosted evidence. Stop stays silent; the checks happen before sending.
+EXAMPLE: a local button and charge note at B cannot certify a PR that still shows A, even when A has a valid old evidence package.
+TEST: `bin/ship_evidence.test.py` replays this with and without a SHA, plus current, reused, nonvisual and unrelated-thread cases.
+
+DO use the existing worker PR update assignment for stale publication. An unread source withholds readiness; it creates no refresh worker. Existing holds and explicit merge approvals keep their existing owners and scope.
+
+DO prepare the updated body through `ship_evidence.py prepare --repo <owner/name> --pr <n> --head <sha> --body BODY.md --proof PROOF.json`, then publish through the existing update route and re-read the hosted result.
+DO obtain opaque ask fingerprints with `ship_evidence.py asks --repo <owner/name> --pr <n>`. In PROOF.json, map each fingerprint under `asks` to a concrete sentence present in the description; publish no private ask text or session identifier.
+DO record each hosted point under `media` with `kind` (pictures or video), `url`, actual capture `head`, capture `at`, render-check `checked_at`, and complete visible/runtime/fixture `paths`. Times are UTC ISO strings or epoch seconds.
+DO retain original capture labels. Older points also name their unchanged-source/fixture reason under `reuse`; the checker compares their declared scope against the proposed head. Recheck that each hosted image opens and each hosted video plays after the ask.
+DO give `nonvisual` a concrete no-visible-change reason when preparing a nonvisual receipt. Existing nonvisual PRs need no new marker or captures; their body must still identify the proposed head and follow the relevant ask.
+TEST: one complete ask-binding read per inventory batch; unknown scope never launches a refresh; no source or fixture path is omitted from reuse proof. New asks after publication reopen the existing refresh.
+
 Simon's words, 2026-12-16: "i don't think you updated the pr media".
 
 DO refresh screenshot and walkthrough evidence by default when the current ticket's requested

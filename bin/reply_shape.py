@@ -24,7 +24,8 @@ MAX_BYTES = 32 * 1024 * 1024
 # One line per turn, the one thing to do first. output-styles/tldr.md, sent with every request, owns the rest of the shape.
 PICK = ("Before a new pick or step, read its source this turn; before a sign-in or dashboard, resolve its "
         "route. A question names your pick, a visible change its picture. On tests, prices, offers: LTV:CAC and "
-        "revenue per user, or why not (KPIS.md 7).")
+        "revenue per user, or why not (KPIS.md 7). Check PR handbacks with outbound_message.py check-action "
+        "before sending (screenshot-review.md).")
 CONTEXT = ("REPLY SHAPE (person or unknown reader only): answer first, as short as lets him act. Line 1 answers him, naming each "
            "order if several; then his part. Keep each workaround, failure, risk, cost, decision, one line each. "
            "Tables, typed-skill lists, requested full text, plans, paste-ready prompts and decision options stay whole. " + PICK)
