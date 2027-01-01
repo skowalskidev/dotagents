@@ -108,6 +108,20 @@ def native_ledger_fixture():
 
 
 class Coverage(unittest.TestCase):
+    def test_both_inventory_queries_keep_body_edit_provenance(self):
+        for fields in (ps.FIELDS, ps.QUEUE_FIELDS):
+            self.assertIn('createdAt', fields)
+            self.assertIn('lastEditedAt', fields)
+        route = Mock(login='owner')
+        item = pr(42, body='Published body', createdAt='2027-01-01T00:00:00Z',
+                  lastEditedAt='2027-01-01T01:00:00Z')
+        route.graphql.return_value = [dict(data=dict(viewer=dict(login='owner'),
+            search=dict(issueCount=1, nodes=[item], pageInfo=dict(hasNextPage=False))))]
+        got = ps.authored_check_rollups(route, 'org/repo')[0]
+        self.assertEqual(got['lastEditedAt'], item['lastEditedAt'])
+        self.assertEqual(got['createdAt'], item['createdAt'])
+        self.assertIn('lastEditedAt', route.graphql.call_args.args[0])
+
     def test_all_24_authored_prs_and_review_and_session_rows_once(self):
         data = snapshot()
         answer = ps.render(data)

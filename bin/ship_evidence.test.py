@@ -22,7 +22,7 @@ import record_sync
 A, B = 'a' * 40, 'b' * 40
 IMAGE = 'https://github.com/user-attachments/assets/example-picture'
 VIDEO = 'https://github.com/user-attachments/assets/example-video'
-POINT = 'The new button and double-charge note are visible together.'
+POINT = 'The new button and status note are visible together.'
 ASK = dict(id='f' * 64, at=200)
 
 
@@ -35,7 +35,9 @@ def published(head=B, captured=220, reviewed=240, asks=(ASK,)):
              for kind, url in [('pictures', IMAGE), ('video', VIDEO)]]
     proof = dict(asks={a['id']: POINT for a in asks}, media=media)
     return dict(number=42, state='OPEN', headRefOid=head, body=se.prepare_body(body, head, asks, proof, reviewed),
-                updatedAt='2027-01-01T00:00:00Z', files=dict(nodes=[dict(path='src/Button.tsx')], pageInfo=dict(hasNextPage=False)))
+                updatedAt='2027-01-01T00:00:00Z', lastEditedAt='1970-01-01T00:04:00Z',
+                createdAt='1970-01-01T00:01:00Z',
+                files=dict(nodes=[dict(path='src/Button.tsx')], pageInfo=dict(hasNextPage=False)))
 
 
 class Publication(unittest.TestCase):
@@ -98,7 +100,8 @@ class Publication(unittest.TestCase):
         self.assertTrue(se.current_review(pull, B, [ASK], ['src/Button.tsx'], now=300))
 
     def test_nonvisual_and_existing_unmodified_visual_PR_need_no_new_marker(self):
-        pull = dict(headRefOid=B, body=f'## Test matrix (head {B})\nBackend log formatting.', updated_at=250)
+        pull = dict(headRefOid=B, body=f'## Test matrix (head {B})\nBackend log formatting.',
+                    updated_at=250, lastEditedAt=None, createdAt=250)
         self.assertEqual(se.current_review(pull, B, [ASK], [], now=300), [])
         old = published(B, asks=())
         old['body'] = se.CURRENT.sub('', old['body'])
@@ -156,6 +159,165 @@ class Publication(unittest.TestCase):
         result = overview.item(dict(picks=[pick]), rows[0], now)
         self.assertEqual(result['group'], 'wait')
         self.assertEqual(result['ours'], '')
+
+
+class PlainCaptureEvidence(unittest.TestCase):
+    C = 'c' * 40
+
+    def plain(self):
+        pull = published(B)
+        pull['body'] = se.CURRENT.sub('', pull['body']) + (
+            '\nThe screenshots were recaptured on `aaaaaaaaaa`. '
+            'The video and original export ran on `ccccccccc`. '
+            'The final code changes only server-side processing and its tests. '
+            'The web tree and shared dependencies are unchanged. '
+            'The fixture produced byte-identical results on the final head. '
+            'Web tests and type checking carry over from the unchanged site at `ddddddddd`.\n')
+        return pull
+
+    def comparison(self, paths=()):
+        compare = se.CaptureComparison('/fixture', 'example/repo', None,
+                                       lambda p: p.endswith('.tsx'), self.plain()['body'])
+        compare.changes = Mock(return_value=list(paths))
+        return compare
+
+    def test_real_prose_keeps_distinct_capture_heads_without_marker(self):
+        pull = self.plain()
+        compare = self.comparison(['backend/processing.ts', 'backend/_shared/transport.ts', 'processing.test.ts'])
+        self.assertEqual(se.current_review(pull, B, [ASK], ['web/Button.tsx'], compare, now=300), [])
+        self.assertEqual([call.args[:2] for call in compare.changes.call_args_list],
+                         [('aaaaaaaaaa', B), ('ccccccccc', B)])
+
+    def test_headings_unrelated_sha_and_comment_bump_do_not_cover_followup(self):
+        pull = published()
+        pull['body'] = se.CURRENT.sub('', pull['body']) + '\nTests ran on `ddddddddd`.'
+        pull['updatedAt'] = '2027-01-02T00:00:00Z'
+        bad = se.current_review(pull, B, [ASK], ['web/Button.tsx'], now=300)
+        self.assertTrue(any('pictures need one unambiguous' in row for row in bad))
+        self.assertTrue(any('video need one unambiguous' in row for row in bad))
+
+    def test_fresh_ask_invalidates_prose_even_with_equal_runtime(self):
+        pull = self.plain()
+        pull['lastEditedAt'] = '1970-01-01T00:04:00Z'
+        pull['updatedAt'] = '1970-01-01T00:04:30Z'  # a comment after the fresh ask
+        bad = se.current_review(pull, B, [dict(ASK, at=260)], ['web/Button.tsx'], self.comparison(), now=300)
+        self.assertIn('hosted description predates a relevant follow-up ask', bad)
+
+    def test_full_runtime_sibling_shared_dependency_fixture_and_unknown_changes_fail(self):
+        for path in ['web/Sibling.ts', 'web/Button.tsx', 'shared/transport.ts', 'package.json',
+                     'pnpm-lock.yaml', 'fixtures/state.json', 'backend/fixtures/state.json',
+                     'backend/config.ts', 'unknown/runtime.ts']:
+            with self.subTest(path=path):
+                bad = se.current_review(self.plain(), B, [ASK], ['web/Button.tsx'], self.comparison([path]), now=300)
+                self.assertTrue(any('runtime tree changed' in row for row in bad))
+
+    def test_older_media_require_explicit_reuse_and_ambiguous_captures_fail(self):
+        pull = self.plain()
+        pull['body'] = pull['body'].replace('dependencies are unchanged', 'dependencies were tested')
+        self.assertTrue(se.current_review(pull, B, [ASK], ['web/Button.tsx'], self.comparison(), now=300))
+        pull = self.plain()
+        pull['body'] += '\nThe screenshots were captured on `' + B + '`.'
+        self.assertTrue(any('unambiguous' in row for row in se.current_review(
+            pull, B, [ASK], ['web/Button.tsx'], self.comparison(), now=300)))
+
+    def test_media_attachment_must_have_its_kind_in_its_own_section(self):
+        pull = self.plain()
+        pull['body'] = pull['body'].replace(f'![After]({IMAGE})', IMAGE)
+        self.assertTrue(any('no hosted pictures attachment' in row for row in se.current_review(
+            pull, B, [ASK], ['web/Button.tsx'], self.comparison(), now=300)))
+
+    def test_hosted_comparison_requires_actual_capture_merge_base_full_head_and_complete_files(self):
+        good = dict(status='ahead', base_commit=dict(sha=A), merge_base_commit=dict(sha=A),
+                    commits=[dict(sha=B)], files=[])
+        for diff, expected in [(good, True), (dict(good, status='diverged'), False),
+                               (dict(good, merge_base_commit=dict(sha=self.C)), False),
+                               (dict(good, commits=[dict(sha=self.C)]), False),
+                               (dict(good, files=[dict(filename='backend/a.ts')] * 300), False),
+                               (dict(good, truncated=True), False)]:
+            with self.subTest(diff=diff), patch('monitoring_only.origin_slug', return_value='other/repo'):
+                compare = se.CaptureComparison('/fixture', 'example/repo', Mock(return_value=diff),
+                                               lambda p: p.endswith('.tsx'), self.plain()['body'])
+                self.assertEqual(compare('aaaaaaaaaa', B, ['web/Button.tsx']), expected)
+
+    def test_unhosted_sibling_capture_cannot_pass_using_local_objects(self):
+        route = Mock(side_effect=RuntimeError('unknown commit'))
+        with patch.object(se.subprocess, 'run', side_effect=AssertionError('no local Git')) as git:
+            compare = se.CaptureComparison('/worker', 'example/repo', route,
+                                           lambda p: p.endswith('.tsx'), self.plain()['body'])
+            self.assertFalse(compare(A, B, ['web/Button.tsx']))
+        git.assert_not_called()
+        self.assertIn('retake this media kind on a known pushed commit', compare.problem)
+
+    def test_hosted_unchanged_pictures_and_current_video_pass(self):
+        pull = self.plain()
+        pull['body'] = pull['body'].replace('`ccccccccc`', '`' + B + '`')
+        diff = dict(status='ahead', base_commit=dict(sha=A), merge_base_commit=dict(sha=A),
+                    commits=[dict(sha=B)], files=[dict(filename='backend/processing.ts')])
+        route = Mock(return_value=diff)
+        compare = se.CaptureComparison('/fixture', 'example/repo', route,
+                                       lambda p: p.endswith('.tsx'), pull['body'])
+        self.assertEqual(se.current_review(pull, B, [ASK], ['web/Button.tsx'], compare, now=300), [])
+        route.assert_called_once_with(['api', f'repos/example/repo/compare/aaaaaaaaaa...{B}'])
+
+    def test_verified_short_target_prefix_needs_no_reuse_prose(self):
+        pull = self.plain()
+        pull['body'] = pull['body'][:pull['body'].index('The screenshots were recaptured')] + (
+            'The screenshots were captured on `' + B[:10] + '`. '
+            'The video ran on `' + B[:10] + '`.')
+        diff = dict(status='identical', base_commit=dict(sha=B), merge_base_commit=dict(sha=B), files=[])
+        route = Mock(return_value=diff)
+        compare = se.CaptureComparison('/fixture', 'example/repo', route,
+                                       lambda p: p.endswith('.tsx'), pull['body'])
+        self.assertEqual(se.current_review(pull, B, [ASK], ['web/Button.tsx'], compare, now=300), [])
+        route.assert_called_once()
+
+    def test_body_creation_provenance_and_missing_edit_time_never_use_comment_time(self):
+        pull = self.plain()
+        pull.update(lastEditedAt=None, createdAt=150, updatedAt=270)
+        self.assertIn('hosted description predates a relevant follow-up ask', se.current_review(
+            pull, B, [ASK], ['web/Button.tsx'], self.comparison(), now=300))
+        pull['createdAt'] = 240
+        self.assertEqual(se.current_review(pull, B, [ASK], ['web/Button.tsx'], self.comparison(), now=300), [])
+        pull.pop('lastEditedAt')
+        self.assertIn('hosted description edit time is unverified', se.current_review(
+            pull, B, [ASK], ['web/Button.tsx'], self.comparison(), now=300))
+        for value in ('', 'unknown', float('nan')):
+            self.assertIsNone(se.body_edit_time(dict(pull, lastEditedAt=value)))
+
+    def test_rest_body_edit_read_is_bound_to_repository_body_and_head(self):
+        pull = dict(number=42, body='Published body', head=dict(sha=B))
+        fact = dict(number=42, body=pull['body'], headRefOid=B, createdAt=100, lastEditedAt=240)
+        route = Mock()
+        route.graphql.return_value = dict(data=dict(repository=dict(nameWithOwner='example/repo', pullRequest=fact)))
+        se.read_body_edit(route, 'example/repo', 42, pull)
+        self.assertEqual(se.body_edit_time(pull), 240)
+        self.assertTrue(route.graphql.call_args.kwargs['verify_viewer'])
+        for field, wrong in [('body', 'Other body'), ('headRefOid', A), ('number', 43)]:
+            with self.subTest(field=field):
+                route.graphql.return_value['data']['repository']['pullRequest'] = dict(fact, **{field: wrong})
+                with self.assertRaises(ValueError):
+                    se.read_body_edit(route, 'example/repo', 42, pull)
+
+    def test_unknown_local_only_video_names_sha_and_worker_action_without_refresh_assignment(self):
+        pull = self.plain()
+        route = Mock(side_effect=RuntimeError('private provider diagnostics'))
+        with patch('monitoring_only.origin_slug', return_value='other/repo'), \
+             patch.object(se, 'relevant_asks', return_value={'42': [ASK]}), \
+             patch.object(overview, 'screen_rule', return_value=lambda p: p.endswith('.tsx')):
+            se.annotate('/fixture', 'example/repo', [pull], route)
+        why = '\n'.join(pull['reviewCurrent'])
+        self.assertIn('video capture ccccccccc', why)
+        self.assertIn('retake this media kind on a known pushed commit', why)
+        self.assertNotIn('private provider diagnostics', why)
+        self.assertFalse(pull['reviewRefresh'])
+        # A confirmed new ask still owns a refresh even when capture objects are missing.
+        pull = self.plain()
+        pull['lastEditedAt'] = '1970-01-01T00:02:30Z'
+        with patch('monitoring_only.origin_slug', return_value='other/repo'), \
+             patch.object(se, 'relevant_asks', return_value={'42': [ASK]}), \
+             patch.object(overview, 'screen_rule', return_value=lambda p: p.endswith('.tsx')):
+            se.annotate('/fixture', 'example/repo', [pull], route)
+        self.assertTrue(pull['reviewRefresh'])
 
 
 class AskGeneration(unittest.TestCase):

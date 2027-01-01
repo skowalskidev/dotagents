@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlsplit
 import overview
 from ci_checks import latest_checks
 
-FIELDS = """number title url state isDraft createdAt updatedAt mergedAt headRefOid headRefName baseRefName mergeCommit { oid }
+FIELDS = """number title url state isDraft createdAt lastEditedAt updatedAt mergedAt headRefOid headRefName baseRefName mergeCommit { oid }
 author { login } body mergeable mergeStateStatus reviewDecision
 files(first:100){nodes{path} pageInfo{hasNextPage}}
 mergeQueueEntry { id position estimatedTimeToMerge } autoMergeRequest { enabledAt }
@@ -92,7 +92,7 @@ CHECK_RUN_FIELDS = "id name status conclusion startedAt completedAt detailsUrl c
 STATUS_FIELDS = "id context state createdAt"
 HEAD_CHECK_FIELDS = """commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100){totalCount nodes{
 ... on CheckRun{%s} ... on StatusContext{%s}}}}}}}""" % (CHECK_RUN_FIELDS, STATUS_FIELDS)
-QUEUE_FIELDS = ("number title body url state isDraft createdAt updatedAt headRefName headRefOid mergeStateStatus author{login} "
+QUEUE_FIELDS = ("number title body url state isDraft createdAt lastEditedAt updatedAt headRefName headRefOid mergeStateStatus author{login} "
                 "files(first:100){nodes{path} pageInfo{hasNextPage}} "
                 "mergeQueueEntry{id} autoMergeRequest{enabledAt} " + HEAD_CHECK_FIELDS)
 
