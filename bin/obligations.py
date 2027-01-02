@@ -7378,15 +7378,6 @@ def message_key(sid, text):
     return hashlib.sha256((sid + '\0' + ' '.join(text.split())).encode()).hexdigest()
 
 
-def listed_messages(root):
-    """{message key: [when typed]} of every message of his that has a row."""
-    out = {}
-    for r in store_rows(root):
-        if r.get('t') == 'open' and r.get('part') == 0:
-            out.setdefault(r['source_message']['key'], []).append(r['source_message']['at'])
-    return out
-
-
 def listed_when_typed(items, sid, at, ask):
     ask = ' '.join(ask.split())
     return any(r.get('part') == 0 and r.get('session') == sid and abs(r['source_message']['at'] - at) <= LATE_S

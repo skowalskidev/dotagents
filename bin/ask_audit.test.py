@@ -330,7 +330,7 @@ class TheLastFullAudit(unittest.TestCase):
     def test_only_messages_without_a_row_and_a_few_drawn_ones_are_read(self):
         got, note = self.read(self.said(200), bare=("m7", "m150"))
         self.assertLessEqual({"m7", "m150"}, {m["id"] for m in got})
-        self.assertEqual((len(got), note["read"], note["no row"], note["drawn"], note["of"]), (aa.DRAWN + 2, "drawn", 2, aa.DRAWN, 198))
+        self.assertEqual((len(got), note["no row"], note["drawn"], note["of"]), (aa.DRAWN + 2, 2, aa.DRAWN, 198))
 
     def test_long_messages_are_drawn_more_often(self):
         got, _ = self.read(self.said(200, long=range(20)))
@@ -340,12 +340,36 @@ class TheLastFullAudit(unittest.TestCase):
         first = {"ok": True, "at": NOW - 60, "read": "drawn", "new misses": 0, "read to": NOW - aa.DAY}
         self.assertEqual(self.read(self.said(50), [first])[0], [])
 
-    def test_a_new_miss_makes_the_next_run_read_everything_once(self):
-        said, miss = self.said(50), {"ok": True, "at": NOW - 90, "read": "drawn", "new misses": 1, "read to": NOW - aa.DAY}
-        got, note = self.read(said, [miss])
-        self.assertEqual((len(got), note["read"]), (50, "all"))
-        self.assertEqual(self.read(said, [miss, {"ok": True, "at": NOW - 60, "new misses": 1, **note}])[1]["read"], "drawn")
+    def test_a_miss_never_widens_the_next_run(self):
+        """Simon, 2 Jan 2027, about the full rereads: "we can stop this Band-Aid for now". They cost 19 and 21 million tokens."""
+        miss = {"ok": True, "at": NOW - 90, "read": "drawn", "new misses": 29, "read to": NOW - 2 * aa.DAY}
+        got, note = self.read(self.said(1000), [miss], bare=("m3",))
+        self.assertEqual((len(got), note["no row"], note["drawn"]), (aa.DRAWN + 1, 1, aa.DRAWN))
 
+    def test_a_copy_in_a_forked_chat_has_the_row_of_the_first(self):
+        """30 Dec 2026: 433 copies in a forked chat had "no row", were read for 9.6 million tokens and written a second time."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = str(Path(tmp).resolve())
+            (Path(root) / ".context").mkdir()
+            aa.obligations.write_message(root, "first", T, "add the calendar export button")
+            aa.obligations.write_message(root, "first", T + 60, "change the label to Voice")
+            fork = lambda text, t: {"id": "m", "t": t, "sid": "fork", "text": text, "origin_root": root}  # noqa: E731
+            self.assertFalse(aa.without_row(fork("change the label to Voice", T + 60), {}, NOW))
+            self.assertTrue(aa.without_row(fork("change the label to Blue", T + 60), {}, NOW), "other words at that moment are another message")
+            self.assertTrue(aa.without_row(fork("change the label to Voice", T + 600), {}, NOW), "typed again later, in another chat")
+            self.assertEqual(aa.missed_when_typed([fork("change the label to Voice", T + 60)], [], NOW), 0, "no second row")
+
+    def test_a_miss_is_one_row_without_his_words(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = str(Path(tmp).resolve())
+            (Path(root) / ".context").mkdir()
+            self.assertIsNone(aa.lost_row(root, [], NOW))
+            lost = [{"key": k, "sid": "0123456789", "t": T, "quote": "paint the garden fence"} for k in "ab"]
+            rid = aa.lost_row(root, lost, NOW)
+            row = aa.obligations.store_state(root)[0][rid]
+            self.assertEqual((row["state"], row["owner"], row["scope"]), ("open", "sub-orchestrator", "config"))
+            self.assertIn("2 ask(s) of his that no row holds, in 1 message(s): chat 01234567", row["item"])
+            self.assertNotIn("garden", json.dumps(row))
 
     def test_an_ask_closed_as_none_is_a_miss_and_an_open_one_is_not(self):
         """Each sentence the model lists as no ask has a row too: the row alone does not show that an agent saw the ask in it."""
@@ -1741,6 +1765,15 @@ class EachAskOnTheLoginItWasTypedOn(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = aa.tick(self.a, NOW + hours * 3600)
         return code, out.getvalue()
+
+    def test_a_drawn_miss_is_told_as_one_row_on_a_side_that_only_reads(self):
+        rows = []
+        for m in (*self.said, *self.docs):
+            m["t"] = NOW - 1.5 * aa.DAY + (60 if "kind" in m else 0)
+        with patch.object(aa, "without_row", lambda *_: False), patch.object(aa.obligations, "set_down", lambda root, row: rows.append(row)):
+            self.assertEqual(self.tick()[0], 0)
+        self.assertEqual([r["id"].startswith("ask-lost-") for r in rows], [True])
+        self.assertEqual(aa.runs()[-1]["lost row"], rows[0]["id"])
 
     def through(self, login):
         return "\n".join(text for by, text in self.calls if by == login)

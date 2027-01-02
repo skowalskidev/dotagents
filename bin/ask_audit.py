@@ -28,6 +28,9 @@ so an ask the caller forgot was invisible, and an agent had dropped one of his a
   6. ROWS: with --file, for the sides named in FILES below (for the others a run only reads), each open ask is one row in the obligations file, in his words and with an owner; the row closes itself on
      proof. A row this check wrote is no proof of anything until someone closes it with evidence.
 
+     A run without --since reads only the messages that have no row and a few drawn by chance. What the drawn ones show as written down
+     nowhere is one row for the config lead, on every side: the cause is repaired, and nothing more is read because of it.
+
      So does each pull request that was merged with no finished check result on the merged commit: that result is the landing gate's
      line, written only when every loop and judge of its size ran there. A config change has its own, bin/config-land-check.py.
 
@@ -1776,36 +1779,47 @@ DRAWN = 10  # messages a day read again although each has its row
 
 
 def without_row(m, kept, now):
-    """True for a message of his that the prompt hook brought no row. `kept` holds the listed messages of each folder."""
+    """True for a message of his that the prompt hook brought no row. `kept` holds the rows of each folder. rows_for decides, as in the watch: a
+    forked chat carries his messages under its own id, and looked up by that id 433 of them had "no row" on 30 Dec 2026 and were read and written again."""
     root = m.get("origin_root")
     if not root or now - m["t"] < obligations.LATE_S or not obligations.his_typing(m["text"]):
         return False
     if root not in kept:
         obligations.take_in(root)
-        kept[root] = obligations.listed_messages(root)
+        kept[root] = listed_rows(root)
     have = kept[root]
-    if not have or m["t"] < min(t for times in have.values() for t in times):
-        return False
-    return not any(abs(t - m["t"]) <= obligations.LATE_S
-                   for sid in m.get("sids") or [m["sid"]] for t in have.get(obligations.message_key(sid, m["text"]), []))
+    return bool(have) and m["t"] >= min(r[1]["at"] for r in have) and rows_for([m], have) == [None]
 
 
 def to_read(said, mine, now, kept=None):
     """(the messages this run reads, what it says about itself). Simon, 27 Dec 2026: "this thing that we are doing now happens for the last
     time ever ... the future will be done by design". Each message has its row since 25 Dec, so a program looks for one without, and the
-    model reads only those and a few drawn by chance, long ones more often: an ask can be missing inside a message that has a row. A new
-    miss among the drawn makes the next run read the whole window once (continuous sampling, Dodge 1943). `mine`: the earlier runs."""
+    model reads only those and a few drawn by chance, long ones more often: an ask can be missing inside a message that has a row. What the
+    drawn ones miss becomes a row (lost_row), never a wider read: on 2 Jan 2027 he ended the full rereads. `mine`: the earlier runs."""
     kept, good = {} if kept is None else kept, [r for r in mine if r.get("ok")]
     bare = [m for m in said if without_row(m, kept, now)]
-    last = max(good, key=lambda r: r["at"], default={})
-    if last.get("read") == "drawn" and last.get("new misses"):
-        return said, {"read": "all", "no row": len(bare), "read to": now - DAY}
     since = max((r["read to"] for r in good if r.get("read to")), default=now - 2 * DAY)
     due = [m for m in said if since < m["t"] <= now - DAY and m not in bare and obligations.his_typing(m["text"])]
     chance = random.Random(round(now))
     due.sort(key=lambda m: chance.random() ** (1 / min(10, 1 + len(m["text"]) / LONG)), reverse=True)
     picked = {id(m) for m in [*bare, *due[:DRAWN]]}
-    return [m for m in said if id(m) in picked], {"read": "drawn", "no row": len(bare), "drawn": len(due[:DRAWN]), "of": len(due), "read to": now - DAY}
+    return [m for m in said if id(m) in picked], {"no row": len(bare), "drawn": len(due[:DRAWN]), "of": len(due), "read to": now - DAY}
+
+
+def lost_row(root, lost, now):
+    """One row for the asks that this run's sample found written down nowhere, on every side, FILES or not: that they got lost is the fault, and
+    its cause is what gets repaired. It names their chats and times and none of his words. Returns its id, or None without a miss."""
+    if not lost:
+        return None
+    import agent_roles
+    places = sorted({(a["t"], a["sid"]) for a in lost})
+    rid = f"ask-lost-{digest(now, *sorted(a['key'] for a in lost))}"
+    obligations.set_down(root, obligations.shaped({  # beside the store first: a busy store loses no miss, and no later run names it again
+        "t": "open", "id": rid, "ts": now, "source": SOURCE, "owner": "sub-orchestrator", "scope": "config", "reply_to": agent_roles.reply_route(str(root)),
+        "item": f"the daily sample found {len(lost)} ask(s) of his that no row holds, in {len(places)} message(s): "
+                + ", ".join(f"chat {sid[:8]} {local(t)}" for t, sid in places),
+        "next": "read each message beside its rows, give a real ask its row, and repair why it got none, with a test"}))
+    return rid
 
 
 def held(ask, have, states=("open", "blocked", "closed", "withdrawn", "superseded")):
@@ -1835,9 +1849,8 @@ def missed_when_typed(said, asks, now):
         if not without_row(m, kept, now):
             continue
         root = m["origin_root"]
-        times = kept[root].setdefault(obligations.message_key(m["sid"], m["text"]), [])
         ident = obligations.write_message(root, m["sid"], m["t"], m["text"], transcript=m.get("transcript", ""))
-        times.append(m["t"])
+        kept[root].append((ident, {"session": m["sid"], "at": m["t"], "key": obligations.message_key(m["sid"], m["text"])}, False))
         mine = [a for a in asks if a["from"] == m["id"]]
         if len(m["text"]) <= BATCH_CHARS and not any(a["state"] == "unread" for a in mine):
             obligations.write_parts(root, ident, *every_sentence(m["text"], mine))
@@ -2528,6 +2541,7 @@ def one_run(a, until, ready=None):
         said = said[:1]
     memory = Memory(None if words else auditor.STATE / "asks.json")
     mine, everyone, kept, by, asks, seen_ = [r for r in runs() if r["root"] == a.root], logins(), {}, {}, [], []
+    lost = []
     meter = dict.fromkeys(("calls", "tokens", "failed", "not his words", "kept", "second looks", "not compared", "briefs", "seconds", "messages"), 0)
     drawing = not words and not getattr(a, "since", "")  # --since reads all of it, for a person who wants that
     stops = {login: pays(login, names) for login, names in everyone.items()} if ready is None else {}
@@ -2546,7 +2560,8 @@ def one_run(a, until, ready=None):
         if note:
             note["missed"] = new_misses(got, bare, mine, obligations.store_state(Path(a.root))[0])
             note["new misses"] = len(note["missed"])
-            orchestrator_log.signal("ask-sample", folder=Path(a.root).name, no_row=note["no row"], drawn=note.get("drawn", len(picked)), missed=len(note["missed"]), wide=note["read"] == "all")
+            orchestrator_log.signal("ask-sample", folder=Path(a.root).name, no_row=note["no row"], drawn=note["drawn"], missed=len(note["missed"]))
+            lost += [x for x in got if x["key"] in set(note["missed"])]
         for k, v in used.items():
             meter[k] = meter.get(k, 0) + v
         by[name] = {"ok": not used.get("failed"), "messages": len(picked), **note}
@@ -2555,9 +2570,10 @@ def one_run(a, until, ready=None):
     asks.sort(key=lambda x: x["t"])
     said, meter["by"] = seen_, by
     if drawing:  # the whole run in the words its row always had
-        read = [g for g in by.values() if "read" in g]
+        read = [g for g in by.values() if "read to" in g]
         meter.update({k: sum(g.get(k, 0) for g in read) for k in ("no row", "drawn", "of", "new misses")}, missed=[k for g in read for k in g["missed"]],
-                     **{"read": "all" if any(g["read"] == "all" for g in read) else "drawn", "read to": until - DAY})
+                     **{"read to": until - DAY})
+        meter["lost row"] = lost_row(a.root, lost, until)
     if file and not words:
         opened, closed = put_down(a.root, asks, filed=memory.filed)
         told, nobody = hand_over(a.root, asks, memory.told, memory.filed, send=functools.partial(role_send, wake=False))  # a row is enough to start no agent

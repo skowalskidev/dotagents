@@ -1324,6 +1324,8 @@ The config Sub-orchestrator keeps one list of everything Simon asked, made by co
 evidence, or his own later words for a dropped one. "The agent says it is done" is no proof.
 **DO give every missing ask an owner the moment it is found, for each side `FILES` in `bin/ask_audit.py` names (the config today):** `ask_audit.py run --file` writes one row in his words, for the
 Orchestrator or, when it is about the agents, for the config Sub-orchestrator. Again missing at the next run: that ask goes first.
+**DO repair the cause when a row `ask-lost-…` comes:** the daily run reads the messages without a row and about ten drawn by chance, and that row
+names the drawn ones with an ask nobody wrote down. Give each real ask its row, then repair why it got none. A miss never widens the next run.
 **DO read `ask_audit.py report` before saying nothing is open:** no good run means nobody checked, not that all is done.
 **DO read each message, and the replies to it, on the Claude login of the chat he typed it in, never on another one.** A login near its limit
 skips only its own messages. The run counts what waits, and it stays due; so does a message whose login nobody knows.
