@@ -539,7 +539,7 @@ SKIP_LINE = re.compile(r"^SKIP\s+([a-z0-9-]+):", re.M)
 FAIL_LINE = re.compile(r"^FAIL  ([a-z0-9-]+)$", re.M)
 
 
-def suite_order(root):
+def suite_order(root, wait=True):
     """The registered machines a suite may run on, in the balancer's order for this run (machine_allocator.suite_order: the strongest that is not full). One that runs a suite already comes after the free ones,
     except for a high run. One whose work is on hold is left out."""
     names, level = remote_machines(), suite_level(root)
@@ -554,7 +554,7 @@ def suite_order(root):
             note(f"remote suite: the balancer gave no order ({type(why).__name__})")
         if level not in FIRST:
             names.sort(key=lambda ssh: contested(suite_lock_path(root, ssh)))
-    names = off_hold(names)
+    names = off_hold(names, wait)
     if len(names) > 1:
         note(f"remote suite: {level} run, machines in this order: {', '.join(names)}")
     return names
@@ -563,9 +563,10 @@ def suite_order(root):
 HOLD_POLL_S = 60
 
 
-def off_hold(names):
+def off_hold(names, wait=True):
     """NAMES without the machines whose work is on hold; the suite waits while it is on all of them. On 31 Dec 2026 suites went three times to
-    a machine that was kept free for a test on phones: the balancer put it last or, beside a busy one, first."""
+    a machine that was kept free for a test on phones: the balancer put it last or, beside a busy one, first.
+    Without `wait` none is named at once: the caller has another place to run."""
     until = time.monotonic() + YIELD_MAX_MIN * 60
     while names:
         with concurrent.futures.ThreadPoolExecutor(len(names)) as pool:
@@ -574,6 +575,8 @@ def off_hold(names):
             note(f"remote suite: left out, its work is on hold: {', '.join(on_hold)}")
         if len(on_hold) < len(names):
             return [ssh for ssh in names if ssh not in on_hold]
+        if not wait:
+            return []
         if time.monotonic() > until:
             raise Deferred("the work of every machine is on hold")
         time.sleep(HOLD_POLL_S)
@@ -1403,9 +1406,10 @@ def record_host_gaps(root, here, host_passed, catalog=None):
 
 def run_again(root, ids, verdicts, diagnostics, timeout):
     """What GitHub failed or skipped runs once more: on a server of ours, else what failed on GitHub again. Returns what neither could
-    run, which only then runs on this machine: it is where people work, and its load made such a run red."""
+    run, which only then runs on this machine: it is where people work, and its load made such a run red. With every server on hold
+    GitHub gets it at once: on 2 Jan 2027 a landing and a follow-up run stood for hours behind a pause meant for new product jobs."""
     try:
-        machine = next(iter(suite_order(root)), None)
+        machine = next(iter(suite_order(root, wait=False)), None)
     except (Exception, SystemExit):  # noqa: BLE001 - no registry here: no machine to ask
         machine = None
     failed = [cid for cid in ids if verdicts[cid] != "SKIP"]

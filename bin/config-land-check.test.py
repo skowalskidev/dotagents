@@ -1071,6 +1071,13 @@ def test_the_balancer_orders_the_machines_and_a_suite_elsewhere_makes_none_wait(
         asked = []
         with patch.object(mod, "work_on_hold", side_effect=lambda ssh: asked.append(ssh) or len(asked) < 4), patch.object(mod, "HOLD_POLL_S", 0):
             check(mod.off_hold(["one"]) == ["one"] and len(asked) == 4, f"with every machine on hold the suite did not wait: {asked}")
+        asked = []
+        with patch.object(alloc, "probe_load", return_value=calm), patch.object(mod, "work_on_hold", side_effect=lambda ssh: asked.append(ssh) or True), \
+             patch.object(mod, "HOLD_POLL_S", 0), patch.object(mod, "YIELD_MAX_MIN", 0.05):
+            passed, ran = [subprocess.CompletedProcess([], 0, "PASS  alpha\n", "")], []
+            with patch.object(mod, "remote_suite", lambda _root, host, *_: ran.append(host) or passed[0]):
+                mod.run_again(root, ["alpha"], {"alpha": "FAIL"}, [], 1)
+            check(ran == [mod.GITHUB] and len(asked) == 2, f"with every server on hold a failed part went to {ran} after {len(asked)} questions, not to GitHub at once")
         with patch.object(mod, "work_on_hold", return_value=True), patch.object(mod, "HOLD_POLL_S", 0), patch.object(mod, "YIELD_MAX_MIN", -1):
             try:
                 check(False, f"it took a machine on hold in the end: {mod.off_hold(['one'])}")
