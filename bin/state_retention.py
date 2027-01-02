@@ -1111,9 +1111,9 @@ def _symptom_reads(log: Path) -> bool:
 
 def _log_records(row: dict, log: Path, at: list) -> list:
     """The parts of an outcome record that hold a byte position in this very file ([inode, device]); one armed before the
-    log existed names no file and starts at 0."""
+    log existed names no file and starts at 0. The inode alone decides: a restart gives the same disk another device number."""
     return [p for p in (row, *row.get("criteria", []))
-            if p.get("live_log") == str(log) and [p.get("inode"), p.get("device")] in (at, [None, None])]
+            if p.get("live_log") == str(log) and p.get("inode") in (at[0], None)]
 
 
 def _still_read(records: dict, log: Path, at: list) -> list:
@@ -1183,7 +1183,7 @@ def cut_event_log(dry: bool = False) -> dict:
     st = log.stat()
     here = [st.st_ino, st.st_dev]
     # A record armed while the file changed, or a pass that died between the two writes, still names the file before.
-    if last and last["to"] == here != last["from"] and not dry and any(
+    if last and last["to"][0] == here[0] != last["from"][0] and not dry and any(
             _log_records(r, log, last["from"]) for r in outcome_verification.read().values()):
         with outcome_verification.transaction(skip_busy=True) as data:
             if data is None:

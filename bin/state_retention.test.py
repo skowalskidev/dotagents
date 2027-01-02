@@ -682,6 +682,20 @@ def event_log_case():
         after = json.loads(store.read_text())
         check(at(after["late"]["offset"]) == rows[8] and after["closed"] == got["closed"], "event log: a late record is moved, once")
 
+        # a restart gives the same disk another device number (31 Dec 2026): the places still move with the file
+        def restarted():
+            data = json.loads(store.read_text())
+            for r in data.values():
+                for p in (r, *r.get("criteria", [])):
+                    if p.get("live_log") == str(log):
+                        p["device"] = p["device"] + 5
+            store.write_text(json.dumps(data))
+        write()
+        restarted()
+        check(sr.cut_event_log()["moved"] == 4, "event log: a restart before the cut loses no place")
+        got = json.loads(store.read_text())
+        check(at(got["closed"]["offset"]) == rows[8] and at(got["waiting"]["criteria"][0]["offset"]) == rows[5], "event log: each at its own row")
+
         write()
         held = json.loads(store.read_text())
         held["hand"] = dict(id="hand", state="pending", live_log=str(log), offset=0, inode=log.stat().st_ino, device=log.stat().st_dev, history=[])

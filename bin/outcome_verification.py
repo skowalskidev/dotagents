@@ -11,6 +11,7 @@ import copy
 import datetime
 import fcntl
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -127,13 +128,19 @@ def reopen(row, reason, now, evidence=None):
     row.update(state='reopened', successes=0, next='fix the owning source, deploy, then reset the live baseline')
 
 
+def another_file(row, stat):
+    """Whether the saved position belongs to another file than the one that stands there now. The device number says nothing: macOS
+    gave the same disk another one at a restart (31 Dec 2026), and 302 readers refused their own log from then on."""
+    return row.get('inode') is not None and stat.st_ino != row['inode']
+
+
 def fresh_record(row, offset, *, max_bytes=1024*1024):
     if not row.get('live_log'):  # Path('') is '.', which crashed observe with IsADirectoryError
         raise ValueError('no live log bound; run `outcome_verification.py reset <id> --live-log <path>` first')
     log = Path(row['live_log'])
     with log.open('rb') as stream:
         stat = os.fstat(stream.fileno())
-        if row.get('inode') is not None and (stat.st_ino, stat.st_dev) != (row['inode'], row['device']):
+        if another_file(row, stat):
             raise ValueError('live log rotated; reset the baseline after checking the source')
         if offset < row['offset']:
             raise ValueError('record predates baseline or was already observed')
@@ -801,7 +808,7 @@ def fresh_records(row, max_bytes):
     per record left 34 checks up to 178 MB behind a log that grows 20 MB a day, each a miss in waiting (24 Dec 2026)."""
     with Path(row['live_log']).open('rb') as stream:
         stat, at = os.fstat(stream.fileno()), row['offset']
-        if row.get('inode') is not None and (stat.st_ino, stat.st_dev) != (row['inode'], row['device']):
+        if another_file(row, stat):
             raise ValueError('live log rotated; reset the baseline after checking the source')
         stream.seek(max(at-1, 0))
         if at and stream.read(1) != b'\n':
@@ -814,12 +821,55 @@ def fresh_records(row, max_bytes):
     return lines, stat, more
 
 
+def row_time(line):
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return None
+    return event_time(event) if isinstance(event, dict) else None
+
+
+def first_since(stream, size, since):
+    """Where the first row that is not older than `since` starts, else the end. A log gets its rows as they happen, so halves find it."""
+    low, high = 0, size
+    while high-low > 64*1024:
+        middle = (low+high)//2
+        stream.seek(middle)
+        stream.readline()
+        found = next((t for t in map(row_time, itertools.islice(stream, 50)) if t is not None), None)  # some rows carry no time
+        if found is not None and found < since:
+            low = middle
+        else:
+            high = middle
+    stream.seek(low)
+    if low:
+        stream.readline()
+    at = stream.tell()
+    for line in iter(stream.readline, b''):
+        if not line.endswith(b'\n') or (row_time(line) or 0) >= since:
+            break
+        at += len(line)
+    return at
+
+
+def find_again(criterion, at):
+    """A log that became another file (the daily cut, a copy put back) took the saved position with it. The rows say when they happened, so
+    the reader goes on from the last one it counted, never from an older one: what it counted long ago is no longer in its list."""
+    with Path(criterion['live_log']).open('rb') as stream:
+        stat = os.fstat(stream.fileno())
+        if not another_file(criterion, stat):
+            return
+        since = max([criterion.get('cycle_at', criterion['registered_at'])]+[h.get('event_at') or 0 for h in criterion.get('checks', [])])
+        criterion.update(offset=first_since(stream, stat.st_size, since), inode=stat.st_ino, device=stat.st_dev, found_again_at=at)
+
+
 def scan_criterion(criterion, at, *, deadline, max_bytes=64*1024*1024):
     """Read bounded fresh native records. An empty, malformed or unavailable source proves nothing."""
     criterion['last_read_at'] = at
     rule = criterion['check']
     named = [json.dumps(v).encode() for v in rule['where'].values() if isinstance(v, str) and v.isascii()]
     try:
+        find_again(criterion, at)
         lines, stat, more = fresh_records(criterion, max_bytes)
     except (OSError, ValueError) as exc:
         criterion['read_state'] = str(exc)

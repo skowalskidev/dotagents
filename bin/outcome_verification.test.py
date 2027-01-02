@@ -50,6 +50,37 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(check['reading'], 'dropped 3, dated 9')
         self.assertEqual(criterion['last_reading'], check['reading'])
 
+    def test_a_reader_keeps_its_place_over_a_restart_and_a_cut(self):
+        """31 Dec 2026: a restart gave the disk another device number, so the daily cut no longer moved the saved places, and 302 readers
+        answered "live log rotated" from then on."""
+        log=self.root/'events.jsonl'
+        row=lambda epoch,ok:json.dumps(dict(t='use',epoch=epoch,ok=ok,note='x'*200))+'\n'
+        old=[row(n*100,True) for n in range(1,2001)]  # 480 kB, one row each 100 s
+        def reader(offset,**more):
+            return dict(dict(id='use',source=log.name,live_log=str(log),registered_at=50,cadence_seconds=3600,offset=offset,checks=[],
+                             inode=log.stat().st_ino,device=log.stat().st_dev,check=dict(where={'t':'use'},field='ok',op='eq',value=True)),**more)
+        def scan(c):
+            outcome.scan_criterion(c,10**6,deadline=outcome.time.monotonic()+20);return [(h['event_at'],h['result']) for h in c['checks']]
+        log.write_text(''.join(old));end=log.stat().st_size
+        with self.subTest('a restart: the same file under another device number is read on where it was left'):
+            c=reader(end);c['device']+=5
+            with log.open('a') as f:f.write(row(200100,False))
+            self.assertEqual(scan(c),[(200100,'fail')]);self.assertEqual(c['device'],log.stat().st_dev);self.assertNotIn('found_again_at',c)
+        counted=dict(result='pass',at=150000,event_at=150000,window_id=(150000-50)//3600,cycle_at=None,evidence='e',evidence_id='e')
+        with self.subTest('a cut nobody told it of: it goes on from the last row it counted, and counts that window once'):
+            c=reader(end*3,checks=[dict(counted)])
+            cut=self.root/'cut';cut.write_text(''.join(old[1000:])+row(200100,False));os.replace(cut,log)
+            got=scan(c)
+            self.assertEqual(got[0],(150000,'pass'));self.assertEqual(got[-1],(200100,'fail'))
+            self.assertGreater(min(at for at,_ in got[1:]),150000,'a window from before it may have left the list, so it is not counted anew')
+            self.assertEqual(len({h['window_id'] for h in c['checks']}),len(got),'no window twice')
+            self.assertEqual((c['inode'],c['offset'],c['found_again_at']),(log.stat().st_ino,log.stat().st_size,10**6))
+            before=len(got);self.assertEqual(len(scan(c)),before,'the next look has nothing new')
+        with self.subTest('a log that holds nothing younger, an empty one and rows without a time'):
+            for text in ('',row(100,True),'{"t": "use", "ok": false}\n'*2000):
+                c=reader(7,checks=[dict(counted)]);other=self.root/'other';other.write_text(text);os.replace(other,log)
+                self.assertEqual(scan(c),[(150000,'pass')],text[:40])
+
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name)

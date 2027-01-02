@@ -26,6 +26,7 @@
     {"fault": "The hourly check asked the database for each standing fault in a connection of its own", "seen": "2026-12-30", "test": "bin/config_repair.test.py#test_a_hundred_standing_faults_are_one_question"},
     {"fault": "Each write to the one list sent all of it again to every program that asked, 118 kB each time", "seen": "2026-12-31", "test": "bin/config_db.test.py#test_a_list_put_together_from_the_copy_is_the_one_read_whole"},
     {"fault": "900 connections an hour, one for each question, were nine tenths of the database's traffic", "seen": "2026-12-31", "test": "bin/config_db.test.py#test_a_copy_is_new_for_twenty_seconds_and_never_after_a_write_from_here"},
-    {"fault": "262 passes an hour over the item lists judged the same 12,000 rows anew, 7 s of processor time each, and most had nothing to do", "seen": "2026-12-31", "test": "bin/item_sync.test.py#test_a_list_nobody_wrote_is_not_read_and_what_stays_is_judged_once"}
+    {"fault": "262 passes an hour over the item lists judged the same 12,000 rows anew, 7 s of processor time each, and most had nothing to do", "seen": "2026-12-31", "test": "bin/item_sync.test.py#test_a_list_nobody_wrote_is_not_read_and_what_stays_is_judged_once"},
+    {"fault": "A restart gave the disk another device number, and 302 readers refused their own log for two days", "seen": "2026-12-31", "test": "bin/outcome_verification.test.py#test_a_reader_keeps_its_place_over_a_restart_and_a_cut"}
   ]
 }
