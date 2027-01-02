@@ -479,7 +479,6 @@ def pending_path(address, text):
     return state_dir() / ('pending-' + hashlib.sha256((address + '\0' + text).encode()).hexdigest() + '.json')
 
 
-TAKEN_BYTES = 32 * 1024 * 1024
 
 
 def messages_in(words):
@@ -515,32 +514,27 @@ def taken(address, text, since, session=None):
     if session is None:
         import merge_record
         session = merge_record.terminal_session(address, [home / "sessions" for home in login_folders()])
+    import transcript_index
     path = chat_file(session)
-    try:
-        with open(path, 'rb') if path else open(os.devnull, 'rb') as f:
-            size = f.seek(0, os.SEEK_END)
-            f.seek(max(0, size - TAKEN_BYTES))
-            for raw in f:
-                if b'queued_command' not in raw and b'"type":"user"' not in raw:
-                    continue
-                try:
-                    row = json.loads(raw)
-                except ValueError:
-                    continue
-                note = row.get('attachment') or {}
-                if row.get('type') == 'user' and not row.get('toolUseResult'):
-                    words = (row.get('message') or {}).get('content')
-                elif row.get('type') == 'attachment' and note.get('type') == 'queued_command':
-                    words = note.get('prompt')
-                else:
-                    continue
-                if isinstance(words, list):
-                    words = '\n'.join(str(p.get('text') or '') for p in words if isinstance(p, dict) and p.get('type') == 'text')
-                at = parse_ts(row.get('timestamp') or '')
-                if at and at.timestamp() >= since - 5 and text.strip() in messages_in(str(words or '')):
-                    return True
-    except OSError:
-        pass
+    for raw in transcript_index.lines_since(str(path), since - 5) if path else ():
+        if b'queued_command' not in raw and b'"type":"user"' not in raw:
+            continue
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        note = row.get('attachment') or {}
+        if row.get('type') == 'user' and not row.get('toolUseResult'):
+            words = (row.get('message') or {}).get('content')
+        elif row.get('type') == 'attachment' and note.get('type') == 'queued_command':
+            words = note.get('prompt')
+        else:
+            continue
+        if isinstance(words, list):
+            words = '\n'.join(str(p.get('text') or '') for p in words if isinstance(p, dict) and p.get('type') == 'text')
+        at = parse_ts(row.get('timestamp') or '')
+        if at and at.timestamp() >= since - 5 and text.strip() in messages_in(str(words or '')):
+            return True
     return False
 
 

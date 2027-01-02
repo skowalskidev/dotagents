@@ -95,6 +95,8 @@ class OverdueRowsAcrossRoots(Base):
         self.registry.write_text(str(self.root/'.context/intent-ledger.md')+'\n')
         self.sent=[]
         import boundaries
+        import quota_resume
+        patcher=mock.patch.object(quota_resume,'soft_stop',return_value=None);self.plan=patcher.start();self.addCleanup(patcher.stop)
         every=type('Every',(set,),{'__contains__':lambda self,_:True})()  # one machine-wide pass, but for the case of the profiles
         patcher=mock.patch.object(boundaries,'pass_profiles',return_value=every);patcher.start();self.addCleanup(patcher.stop)
     def seed(self, **values):
@@ -291,7 +293,7 @@ class OverdueRowsAcrossRoots(Base):
             named={c.kwargs.get('target_profile'):sorted(line.split(' |')[0] for line in c.args[3].splitlines() if line.startswith('- '))
                    for c in typed.call_args_list}
             self.assertEqual(named,{None:['- ask-mine','- fault-own'],'acme':['- ask-acme']})
-            self.assertEqual(sorted((c.kwargs['profile'],c.kwargs['owner']) for c in find.call_args_list),[('acme',False),('personal',True)])
+            self.assertEqual({(c.kwargs['profile'],c.kwargs['owner']) for c in find.call_args_list},{('acme',False),('personal',True)})
         self.assertEqual((got['due'],got['sent'],got['unknown'],got['messages']),(5,3,2,2))
         state=self.ob.store_state(self.root)[0]
         self.assertEqual(sorted(i for i,row in state.items() if row.get('last_overdue_alert')),['ask-acme','ask-mine','fault-own'])
@@ -404,7 +406,66 @@ class OverdueRowsAcrossRoots(Base):
             with self.subTest(code),mock.patch.object(agent_roles,'profile_here',return_value=('work',True)), \
                  mock.patch.object(agent_roles,'find',return_value={'address':'home/t1'}), \
                  mock.patch.object(agent_roles,'send',return_value=(code,'a line')),mock.patch.object(sv,'run',return_value=(0,str(self.root))):
+                self.forget()
                 self.assertEqual(sv.overdue_send(self.root,'text'),want)
+
+    def forget(self):
+        (sv.state_dir()/'notices.json').unlink(missing_ok=True)
+
+    def door(self, send, session='chat', chat=None):
+        """overdue_send to one live Orchestrator, whose own file (`self.took`) says what it took."""
+        import agent_roles, merge_record, worker_liveness
+        for one in (mock.patch.object(agent_roles,'load',return_value={}),mock.patch.object(agent_roles,'profile_here',return_value=('fixture',True)),
+                    mock.patch.object(agent_roles,'find',return_value=chat or {'address':'top','created_ms':1,'agent':'claude-code'}),
+                    mock.patch.object(agent_roles,'send',side_effect=send),mock.patch.object(sv,'run',return_value=(0,str(self.root))),
+                    mock.patch.object(merge_record,'terminal_session',return_value=session),
+                    mock.patch.object(worker_liveness,'taken',side_effect=lambda address,text,*_:text in self.took)):
+            one.start();self.addCleanup(one.stop)
+        self.took=set()
+
+    def at(self, t, text):
+        with mock.patch.object(sv,'now',return_value=t): return sv.overdue_send(self.root,text)
+
+    def test_a_notice_without_a_receipt_is_typed_once(self):
+        """31 Dec 2026 to 2 Jan 2027: one note was typed 92 times, because such a send ended in an error and nobody noted it."""
+        typed=[]
+        def send(roles,role,cwd,text,**kw):
+            typed.append(text); raise SystemExit('agent_roles: unconfirmed dispatch to top')
+        self.door(send)
+        self.assertEqual([self.at(1000+n*600,'two steps are due') for n in range(20)],['pending']*20)
+        self.assertEqual(len(typed),1)
+        self.took={'two steps are due'}
+        self.assertIs(self.at(14000,'two steps are due'),True,'its own file shows that it took it')
+        self.assertEqual(len(typed),1)
+
+    def test_a_chat_that_did_not_take_the_last_notice_gets_no_second_one(self):
+        typed=[]
+        self.door(lambda roles,role,cwd,text,**kw:typed.append(text) or (2,'PENDING'))
+        self.assertEqual((self.at(1000,'one row'),self.at(9000,'two rows')),('pending',False))
+        self.took={'one row'}
+        self.assertEqual(self.at(9600,'three rows'),'pending')
+        self.assertEqual(typed,['one row','three rows'])
+
+    def test_a_chat_nobody_can_read_waits_only_the_usual_gap(self):
+        typed=[]
+        self.door(lambda roles,role,cwd,text,**kw:typed.append(text) or (2,'PENDING'),session='')
+        self.at(1000,'one row'); self.at(2000,'two rows'); self.at(1000+self.ob.ALERT_GAP_S,'three rows')
+        self.assertEqual(typed,['one row','three rows'])
+
+    def test_a_chat_with_an_empty_plan_gets_nothing_until_its_reset(self):
+        typed=[]
+        self.door(lambda roles,role,cwd,text,**kw:typed.append(text) or (0,'top'))
+        self.plan.return_value=('seven_day',99,5000)
+        self.assertEqual([self.at(1000+n,f'{n} rows') for n in range(5)],[False]*5)
+        self.plan.return_value=None
+        self.assertIs(self.at(6000,'6 rows'),True)
+        self.assertEqual(typed,['6 rows'])
+
+    def test_a_new_chat_in_the_same_terminal_is_told_again(self):
+        typed=[]; chat={'address':'top','created_ms':1}
+        self.door(lambda roles,role,cwd,text,**kw:typed.append(text) or (0,'top'),chat=chat)
+        self.at(1000,'one row'); self.at(1100,'one row'); chat['created_ms']=2; self.at(1200,'one row')
+        self.assertEqual(typed,['one row','one row'])
 
     def test_an_area_summary_is_sent_to_that_lead_and_wakes_nobody(self):
         import agent_roles
@@ -436,6 +497,7 @@ class OverdueRowsAcrossRoots(Base):
                 self.assertTrue(sv.overdue_send(self.root,'two are due',self.ob.AFTER_MERGE_OWNER))
             self.assertEqual((typed.call_args.args[1],typed.call_args.kwargs.get('area')),(role,area))
             self.assertEqual('agent_roles.py start sub-orchestrator --area after-merge' in typed.call_args.args[3],start)
+            self.assertTrue(live or typed.call_args.args[3].startswith('[from '),'a label put in front on the way would hide that the chat took it')
 
     def test_a_config_row_with_no_recorded_origin_says_so(self):
         self.seed(id='ask-old')
@@ -458,6 +520,7 @@ class OverdueRowsAcrossRoots(Base):
                  mock.patch.object(agent_roles,'find',side_effect=found),mock.patch.object(agent_roles,'send',return_value=(0,'top')) as typed, \
                  mock.patch.object(sv,'run',return_value=(0,str(self.root))), \
                  mock.patch.dict(os.environ,{'AGENT_HOME':str(self.root if home else self.root.parent)}):
+                self.forget()
                 self.assertEqual(sv.overdue_send(self.root,'text'),want is not None)
             self.assertEqual([c.args[1] for c in typed.call_args_list],[want] if want else [])
 
