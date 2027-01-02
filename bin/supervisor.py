@@ -1035,6 +1035,49 @@ def queue_result(root):
     return row
 
 
+NOTICE_AGAIN_S = 86400  # the same words to the same chat, or a second notice while it never took the first
+
+
+def notice(text, role, send, **where):
+    """The one door of every list and notice a program sends to a lead. True: it has it. False: nothing was typed, the next pass builds a fresh
+    one. 'pending': typed, not yet taken. The same words reach a chat once a day, a chat that has not taken its last notice gets no second one, and
+    one whose plan is used up gets none before its reset. 31 Dec 2026 to 2 Jan 2027: one note of four lines was typed 92 times into a chat with an
+    empty plan, because a send without a receipt ended in an error and nobody noted that it had been typed."""
+    import agent_roles, boundaries, merge_record, obligations, quota_resume, worker_liveness
+    roles, t = agent_roles.load(), now()
+    chat = agent_roles.find(roles,role,**where) or {}
+    address, path = str(chat.get('address') or role), state_dir()/'notices.json'
+    key = f"{address}@{chat.get('created_ms') or ''}"
+    told = {k: kept for k, v in (read_json(path) or {}).items() if (kept := {d: x for d, x in v.items() if t-x['at'] < NOTICE_AGAIN_S})}
+    mine, words = told.get(key) or {}, hashlib.sha256(' '.join(text.split()).encode()).hexdigest()[:16]
+    waits = {d: x for d, x in mine.items() if not x['taken']}
+    session = waits and '/' not in address and merge_record.terminal_session(address,[home/'sessions' for home in worker_liveness.login_folders()])
+    for one in waits.values():
+        one['taken'] = bool(session) and worker_liveness.taken(address,one['text'],one['at'],session)
+    # a chat of another machine or program shows nobody what it took: there the usual gap between two summaries decides
+    mine = {d: x for d, x in mine.items() if x['taken'] or session or t-x['at'] < obligations.ALERT_GAP_S}
+    unread = [d for d, x in mine.items() if not x['taken']]
+    runtime = 'codex' if 'codex' in str(chat.get('agent') or '') else 'claude'
+    profile = where.get('profile') or (chat.get('labels') or {}).get('profile') or agent_roles.profile_here(where['cwd'])[0]
+    if words in mine or unread:
+        got = 'pending' if words in unread else True if words in mine else False
+    elif quota_resume.soft_stop(runtime,folder=boundaries.login_home(profile,runtime) if runtime == 'claude' else None,model=''):
+        got = False
+    else:
+        try:
+            code = send()[0]
+        except SystemExit:  # typed, and no receipt came: the chat's own file says later whether it took it
+            code = 2
+        got = 'pending' if code in (2,agent_roles.KEPT) else code == 0
+        if got:
+            mine[words] = dict(at=t,text=text,taken=got is True)
+    if mine:
+        told[key] = mine
+    path.parent.mkdir(parents=True,exist_ok=True)
+    atomic_file.write_text(path,json.dumps(told),mode=0o600)
+    return got
+
+
 def overdue_send(root, text, target=None):
     """Resolve the receiver at send time: a Sub-orchestrator for area:<profile>:<area>, else the Orchestrator of the
     target profile or the project's own; start nobody unattended.
@@ -1047,19 +1090,19 @@ def overdue_send(root, text, target=None):
         profile, area = target[len(obligations.AREA_TARGET):].split(':', 1)
         facts = agent_roles.boundaries.profiles().get(profile) or {}
         if not agent_roles.find(roles,agent_roles.SUB,profile=profile,owner=bool(facts.get('owner')),cwd=str(root),area=area): return False
-        code = agent_roles.send(roles,agent_roles.SUB,str(root),text,area=area,target_profile=profile,wake=False)[0]
-        return 'pending' if code == 2 else code == 0
+        return notice(text,agent_roles.SUB,cwd=str(root),profile=profile,area=area,
+                      send=lambda: agent_roles.send(roles,agent_roles.SUB,str(root),text,area=area,target_profile=profile,wake=False))
     if target == obligations.CONFIG_LEAD:  # what a program made never reaches an Orchestrator: with no config lead it waits
         if not agent_roles.find(roles,obligations.CONFIG_CONTACT,cwd=str(root),scope='config'): return False
-        code = agent_roles.send(roles,obligations.CONFIG_CONTACT,str(root),text,scope='config',wake=False)[0]
-        return 'pending' if code == 2 else code == 0
+        return notice(text,obligations.CONFIG_CONTACT,cwd=str(root),scope='config',
+                      send=lambda: agent_roles.send(roles,obligations.CONFIG_CONTACT,str(root),text,scope='config',wake=False))
     if target == obligations.AFTER_MERGE_OWNER:  # by role; with none live the Orchestrator is told to start one, not to do it
         profile, owner = agent_roles.profile_here(str(root))
         area = obligations.AFTER_MERGE_AREA
         if agent_roles.find(roles,'sub-orchestrator',profile=profile,owner=owner,cwd=str(root),area=area):
-            code = agent_roles.send(roles,'sub-orchestrator',str(root),text,area=area,wake=False)[0]
-            return 'pending' if code == 2 else code == 0
-        text = ('No after-merge Sub-orchestrator is live (role sub-orchestrator, area after-merge). Start it: python3 '
+            return notice(text,'sub-orchestrator',cwd=str(root),profile=profile,owner=owner,area=area,
+                          send=lambda: agent_roles.send(roles,'sub-orchestrator',str(root),text,area=area,wake=False))
+        text = ('[from obligation safety net] No after-merge Sub-orchestrator is live (role sub-orchestrator, area after-merge). Start it: python3 '
                 '~/.agents/bin/agent_roles.py start sub-orchestrator --area after-merge --cwd <repo> "<brief>"\n' + text)
         target = None
     if obligations.config_repo(root) and not target:  # no Orchestrator lives there as a rule: two rows were tried 116 times on the morning of 24 Dec 2026, never told
@@ -1067,8 +1110,8 @@ def overdue_send(root, text, target=None):
         if not agent_roles.find(roles,'orchestrator',profile=profile,owner=owner,cwd=str(root)): target = obligations.CONFIG_CONTACT
     if target == obligations.CONFIG_CONTACT:  # nobody there: config work is every profile's, so any Orchestrator hears it
         if agent_roles.find(roles,target,cwd=str(root),scope='config'):
-            code = agent_roles.send(roles,target,str(root),text,scope='config',wake=False)[0]
-            return 'pending' if code == 2 else code == 0
+            return notice(text,target,cwd=str(root),scope='config',
+                          send=lambda: agent_roles.send(roles,target,str(root),text,scope='config',wake=False))
         target = next((name for name,facts in agent_roles.boundaries.profiles().items()
                        if name in agent_roles.boundaries.pass_profiles() and agent_roles.find(roles,'orchestrator',profile=name,owner=bool(facts.get('owner')),cwd=str(root))),None)
         if not target: return False
@@ -1077,8 +1120,8 @@ def overdue_send(root, text, target=None):
     else:
         profile, owner = agent_roles.profile_here(str(root))
     if not agent_roles.find(roles,'orchestrator',profile=profile,owner=owner,cwd=str(root)): return False
-    code = agent_roles.send(roles,'orchestrator',str(root),text,**({'target_profile':target} if target else {}))[0]
-    return 'pending' if code in (2,agent_roles.KEPT) else code == 0
+    return notice(text,'orchestrator',cwd=str(root),profile=profile,owner=owner,
+                  send=lambda: agent_roles.send(roles,'orchestrator',str(root),text,**({'target_profile':target} if target else {})))
 
 
 def overdue_pass(t, cwd='', dry=False, send=overdue_send):
